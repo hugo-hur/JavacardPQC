@@ -1,0 +1,18 @@
+# build output
+/build/
+/out/
+/target/
+*.class
+*.cap
+*.exp
+*.jca
+
+# downloaded tools and kits (never committed; named and hashed in the build files)
+/tools/
+/sdk/
+
+# editors
+.idea/
+.vscode/
+*.iml
+*~
