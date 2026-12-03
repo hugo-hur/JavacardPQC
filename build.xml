@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Converts the library to a CAP file for a Java Card 3.0.5 card: ant cap
+
+  Needs two downloads that are not part of this repository (see README):
+    tools/ant-javacard.jar          github.com/martinpaljak/ant-javacard, v26.11.25
+    sdk/mirror/jc320v26.1_kit       Oracle's Java Card kit 26.1
+
+  ints="false" makes the converter refuse any use of 32-bit integers.
+  The package AID below is a placeholder from the private range (F0...).
+-->
+<project name="javacard-pqc" default="cap" basedir=".">
+  <property name="jckit" location="sdk/mirror/jc320v26.1_kit"/>
+
+  <target name="cap">
+    <taskdef name="javacard" classname="pro.javacard.ant.JavaCard" classpath="tools/ant-javacard.jar"/>
+    <mkdir dir="build/cap"/>
+    <javacard jckit="${jckit}">
+      <cap targetsdk="3.0.5"
+           package="com.kestosystems.javacard.pqc"
+           aid="F04B4553544F505143"
+           version="0.1"
+           sources="src"
+           classes="build/cap/classes"
+           output="build/cap/javacard-pqc.cap"
+           export="build/cap/export"
+           jar="build/cap/javacard-pqc.jar"
+           ints="false"
+           verify="true"/>
+    </javacard>
+  </target>
+
+  <target name="clean">
+    <delete dir="build"/>
+  </target>
+</project>

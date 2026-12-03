@@ -5,9 +5,9 @@ knows about any particular applet or product.
 
 ## Status
 
-**The Java code compiles and, run on a PC, computes the same values as the
-checked models. It has never been converted to a CAP file and never run on a
-card or in a card simulator.**
+**The Java code compiles, computes the same values as the checked models when
+run on a PC, and converts to a CAP file for a Java Card 3.0.5 card without
+32-bit integers. It has never been run on a card or in a card simulator.**
 
 Each algorithm has a Python model that does the same steps on the same arrays,
 with the same 16-bit limits. The models are checked against outside references
@@ -16,13 +16,16 @@ with the same 16-bit limits. The models are checked against outside references
 60 hash cases, 3 ML-KEM key pairs with each size of work array, and 3 LMS keys
 with 71 signatures, one of them the RFC 8554 key of height 10.
 
-What that run does not show:
+`ant cap` runs Oracle's converter and its verifier on the library, for Java
+Card 3.0.5 and with 32-bit integers switched off: 0 errors. The CAP file's
+components for the card are about 6.6 KB, 5.0 KB of it code. That the
+converter does refuse 32-bit integers was checked with a scratch copy that
+used one.
 
-- Whether the Java Card converter accepts the code. A scan of the compiled
-  classes found no instruction that needs 32-bit integers, long, float or
-  double; the converter has more rules than that.
-- Anything about a card: its own SHA-256, its speed, its memory. On the PC the
-  card's classes are replaced by the small stubs in `test/stubs`.
+What none of this shows: anything about a card. Its own SHA-256, its speed,
+its memory, and whether it loads the CAP file. On the PC the card's classes
+are replaced by the small stubs in `test/stubs`, and the CAP file itself has
+never been executed anywhere.
 
 | Part | Java file | Model | What the model was checked against |
 |---|---|---|---|
@@ -40,6 +43,35 @@ python3 model/run_checks.py --slow
 test/run_jvm_checks.sh --slow
 ```
 
+## Converting for a card
+
+```bash
+ant cap
+```
+
+This writes `build/cap/javacard-pqc.cap`, a library package without an applet.
+Its package AID in `build.xml` is a placeholder from the private range.
+
+It needs a JDK, Ant, and two downloads that are not in this repository. They
+go into `tools/` and `sdk/`, which git ignores. As used on 2026-12-03, with
+JDK 21:
+
+| What | From | Version | SHA-256 |
+|---|---|---|---|
+| `tools/ant-javacard.jar` | github.com/martinpaljak/ant-javacard, release asset | v26.11.25 | `735123b5f1106e0c1f7285a19f639eb3985bbb08f2fc787ea4c7411011174dcf` |
+| `sdk/mirror/jc320v26.1_kit` | github.com/martinpaljak/oracle_javacard_sdks, commit `b8a59c0e` | Oracle Java Card kit 26.1 | `lib/tools.jar`: `13ef49e51cac927e9924f2562ec66bde1a04cafd52da1cd0f2234646532a6269` |
+
+The kit is Oracle's software under Oracle's licence; the mirror is kept by a
+third party, the author of ant-javacard. Kits older than 25.0 are not listed
+as working with JDK 21.
+
+```bash
+mkdir -p tools sdk
+curl -fsSL -o tools/ant-javacard.jar https://github.com/martinpaljak/ant-javacard/releases/download/v26.11.25/ant-javacard.jar
+git clone --depth 1 --filter=blob:none --sparse https://github.com/martinpaljak/oracle_javacard_sdks sdk/mirror
+git -C sdk/mirror sparse-checkout set jc320v26.1_kit
+```
+
 Not here: verification of LMS signatures (it runs off the card), HSS (several
 LMS trees in levels), and other ML-KEM sizes.
 
@@ -52,6 +84,7 @@ model/                               the Python models, their checks, and the
 test/jvm/                            runs the library on a PC against those values
 test/stubs/                          PC stand-ins for the card's own classes;
                                      never loaded onto a card
+build.xml                            converts the library to a CAP file (ant cap)
 ```
 
 ## Rules the code follows
@@ -108,7 +141,9 @@ test/stubs/                          PC stand-ins for the card's own classes;
 
 ## Open
 
-- Convert the Java code to a CAP file and test it in a simulator and on a card.
+- Load the CAP file onto a card and run it there. Nothing here has run on a card.
+- A test applet, so the library can also be run in a card simulator.
+- A registered package AID in place of the placeholder.
 - Speed and memory on a real card.
 - Licence.
 - How an applet takes the library in: as a library package of its own on the

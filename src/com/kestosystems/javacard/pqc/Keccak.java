@@ -3,7 +3,8 @@
  *
  * STATUS: compiles, and on a PC it gives the same output as model/keccak.py,
  * which agrees with a reference implementation (test/run_jvm_checks.sh).
- * Not converted to a CAP file and never run on a card or in a card simulator.
+ * The Java Card converter accepts it for a 3.0.5 card without 32-bit integers
+ * (ant cap). Never run on a card or in a card simulator.
  *
  * Only byte and short are used, so the code needs no 32-bit integer support.
  * A 64-bit lane is eight bytes, least significant byte first, which is also

@@ -6,8 +6,9 @@
  * STATUS: compiles, and on a PC it gives the same keys and signatures as
  * model/lms.py (test/run_jvm_checks.sh), whose public key equals RFC 8554 Test
  * Case 2 and whose signatures pass a separate verifier. On the PC the SHA-256
- * is the PC's, not a card's. Not converted to a CAP file and never run on a
- * card or in a card simulator.
+ * is the PC's, not a card's. The Java Card converter accepts it for a 3.0.5
+ * card without 32-bit integers (ant cap). Never run on a card or in a card
+ * simulator.
  *
  * THE CALLER OWNS THE SIGNATURE NUMBER. A number q that signs two different
  * messages gives the private key away. This class keeps no counter and starts

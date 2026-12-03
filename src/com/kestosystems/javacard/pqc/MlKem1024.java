@@ -5,8 +5,9 @@
  *
  * STATUS: compiles, and on a PC it gives the same keys, ciphertexts and
  * secrets as model/mlkem.py, which agrees with OpenSSL
- * (test/run_jvm_checks.sh). Not converted to a CAP file and never run on a
- * card or in a card simulator.
+ * (test/run_jvm_checks.sh). The Java Card converter accepts it for a 3.0.5
+ * card without 32-bit integers (ant cap). Never run on a card or in a card
+ * simulator.
  *
  * NOT PROTECTED against timing or power analysis. The remainder operator, the
  * sampling loops and the comparisons run on secret values. Do not use this to
