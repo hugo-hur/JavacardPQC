@@ -5,9 +5,9 @@ knows about any particular applet or product.
 
 ## Status
 
-**The Java code compiles, computes the same values as the checked models when
-run on a PC, and converts to a CAP file for a Java Card 3.0.5 card without
-32-bit integers. It has never been run on a card or in a card simulator.**
+**The Java code compiles, computes the same values as the checked models on a
+PC and inside the jCardSim card simulator, and converts to a CAP file for a
+Java Card 3.0.5 card without 32-bit integers. It has never been run on a card.**
 
 Each algorithm has a Python model that does the same steps on the same arrays,
 with the same 16-bit limits. The models are checked against outside references
@@ -22,10 +22,18 @@ components for the card are about 6.6 KB, 5.0 KB of it code. That the
 converter does refuse 32-bit integers was checked with a scratch copy that
 used one.
 
+`test/run_sim_checks.sh` runs the library inside the jCardSim card simulator,
+through the commands of a test applet (`test/applet`): 1577 checks on the same
+test values as the PC run. Here the card's classes are the simulator's, with
+its SHA-256, its transient arrays and its command buffer; the hash state is
+carried from one command to the next, and LMS keys are built over several
+commands. `ant testcap` converts the test applet to a second CAP file that
+imports the library package: 0 errors, about 1.9 KB.
+
 What none of this shows: anything about a card. Its own SHA-256, its speed,
-its memory, and whether it loads the CAP file. On the PC the card's classes
-are replaced by the small stubs in `test/stubs`, and the CAP file itself has
-never been executed anywhere.
+its memory, and whether it loads the CAP files. The simulator runs ordinary
+class files, not a CAP file, so the CAP files have never been executed
+anywhere.
 
 | Part | Java file | Model | What the model was checked against |
 |---|---|---|---|
@@ -72,6 +80,34 @@ git clone --depth 1 --filter=blob:none --sparse https://github.com/martinpaljak/
 git -C sdk/mirror sparse-checkout set jc320v26.1_kit
 ```
 
+## Running in a card simulator
+
+```bash
+test/run_sim_checks.sh --slow
+```
+
+This needs a jCardSim jar as `tools/jcardsim.jar` (or its path in
+`JCARDSIM_JAR`). jCardSim (github.com/licel/jcardsim, Apache License 2.0)
+publishes no release tags, so the jar used here was built from its source:
+branch `master`, commit `caa8af2` of 2026-11-27, version 3.0.5-SNAPSHOT, with
+Maven 3.9 and JDK 21. All 250 of its own tests passed. Its build wants the
+Java Card 3.0.5 API as `$JC_CLASSIC_HOME/lib/api_classic.jar`; the file
+`lib/api_classic-3.0.5.jar` of the kit above serves. With Maven 3.9 that jar
+has to be put into the local Maven store before the build:
+
+```bash
+git clone https://github.com/licel/jcardsim && cd jcardsim && git checkout caa8af2
+mkdir -p ../jc-api/lib && cp <kit>/lib/api_classic-3.0.5.jar ../jc-api/lib/api_classic.jar
+export JC_CLASSIC_HOME="$PWD/../jc-api"
+mvn -B install:install-file -Dfile="$JC_CLASSIC_HOME/lib/api_classic.jar" -DgroupId=oracle.javacard -DartifactId=api_classic -Dversion=3.0.5 -Dpackaging=jar
+mvn -B package
+cp target/jcardsim-3.0.5-SNAPSHOT.jar <this repository>/tools/jcardsim.jar
+```
+
+The test applet is for testing and measuring only. It reads out private keys
+on request. Never install it on a card that holds anything real. Its commands
+are listed at the top of `TestApplet.java`.
+
 Not here: verification of LMS signatures (it runs off the card), HSS (several
 LMS trees in levels), and other ML-KEM sizes.
 
@@ -84,7 +120,10 @@ model/                               the Python models, their checks, and the
 test/jvm/                            runs the library on a PC against those values
 test/stubs/                          PC stand-ins for the card's own classes;
                                      never loaded onto a card
-build.xml                            converts the library to a CAP file (ant cap)
+test/applet/                         a test applet: the library behind card commands
+test/sim/                            runs that applet in the jCardSim simulator
+build.xml                            converts the library (ant cap) and the test
+                                     applet (ant testcap) to CAP files
 ```
 
 ## Rules the code follows
@@ -141,12 +180,16 @@ build.xml                            converts the library to a CAP file (ant cap
 
 ## Open
 
-- Load the CAP file onto a card and run it there. Nothing here has run on a card.
-- A test applet, so the library can also be run in a card simulator.
+- Load the CAP files onto a card and run the test applet there. Nothing here
+  has run on a card. First things to measure: time per LMS pair and per
+  signature, time of the three ML-KEM calls, and whether the large ML-KEM work
+  array can be allocated at all.
 - A registered package AID in place of the placeholder.
 - Speed and memory on a real card.
 - How an applet takes the library in: as a library package of its own on the
-  card, or compiled into the applet's package.
+  card, or compiled into the applet's package. The converter accepts the first
+  way (the test applet imports the library package); whether a card loads and
+  links the two CAP files is not tested.
 - Build tool and the Java Card kit version to build against.
 - LMS: whether to store the leaves, and whether to add HSS.
 - A faster variant for cards that do have 32-bit integers.
