@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright 2026 Hugo Hurskainen
+
   Converts the library to a CAP file for a Java Card 3.0.5 card: ant cap
 
   Needs two downloads that are not part of this repository (see README):

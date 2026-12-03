@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Hugo Hurskainen
+
 """Model of src/.../Lms.java: LMS key generation and signing (RFC 8554).
 
 One tree, SHA-256, private keys derived from a seed as in RFC 8554 Appendix A.

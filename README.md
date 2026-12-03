@@ -145,9 +145,16 @@ build.xml                            converts the library to a CAP file (ant cap
 - A test applet, so the library can also be run in a card simulator.
 - A registered package AID in place of the placeholder.
 - Speed and memory on a real card.
-- Licence.
 - How an applet takes the library in: as a library package of its own on the
   card, or compiled into the applet's package.
 - Build tool and the Java Card kit version to build against.
 - LMS: whether to store the leaves, and whether to add HSS.
 - A faster variant for cards that do have 32-bit integers.
+
+## Licence
+
+Apache License 2.0, see `LICENSE` and `NOTICE`. Copyright 2026 Hugo Hurskainen.
+
+The licence covers what is in this repository. Oracle's Java Card kit and
+ant-javacard, which `ant cap` needs, are not part of it and have their own
+licences.

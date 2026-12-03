@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Hugo Hurskainen
 """Checks of the Python models. The models mirror the Java Card code step by
 step; these checks say nothing about the Java code itself.
 

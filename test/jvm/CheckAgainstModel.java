@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hugo Hurskainen
+
 /*
  * Runs the library on a PC, against the stubs in test/stubs, and compares its
  * output with the values written by model/make_vectors.py.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hugo Hurskainen
+
 /*
  * Keccak (FIPS 202): SHA3-256, SHA3-512, SHAKE128 and SHAKE256 for Java Card.
  *

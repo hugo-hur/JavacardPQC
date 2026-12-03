@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Hugo Hurskainen
 # Compiles the library for a PC, with the stubs in test/stubs standing in for
 # the card's own classes, and compares what it computes with the models.
 # Needs a JDK and Python 3. Leaves everything it makes under build/.

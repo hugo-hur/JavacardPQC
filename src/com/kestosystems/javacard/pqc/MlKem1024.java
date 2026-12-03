@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hugo Hurskainen
+
 /*
  * ML-KEM-1024 (FIPS 203) for Java Card: key generation, encapsulation and
  * decapsulation, in their "internal" forms. The caller supplies the random

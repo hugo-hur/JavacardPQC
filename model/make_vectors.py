@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Hugo Hurskainen
 """Writes test values from the checked models, for the Java code to reproduce.
 
   python3 model/make_vectors.py [--slow] > build/vectors.txt

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hugo Hurskainen
+
 /*
  * LMS signatures (RFC 8554, NIST SP 800-208) for Java Card: key generation and
  * signing with one tree, on the card's own SHA-256. Verification is not here;

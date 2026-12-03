@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Hugo Hurskainen
+
 """Model of src/.../Keccak.java: the same steps on the same byte arrays.
 
 Only bytes and 16-bit values are used, as on a card without 32-bit integers.

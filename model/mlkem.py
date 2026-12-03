@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Hugo Hurskainen
+
 """Model of src/.../MlKem1024.java (FIPS 203, ML-KEM-1024).
 
 Same steps, same buffers, and every intermediate value is checked to fit a

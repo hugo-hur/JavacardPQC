@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hugo Hurskainen
+
 /*
  * TEST STUB, for running the library on a PC. Not Java Card code and never
  * loaded onto a card.
