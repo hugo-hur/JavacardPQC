@@ -3,9 +3,10 @@
  * decapsulation, in their "internal" forms. The caller supplies the random
  * bytes (d, z and m), for example from javacard.security.RandomData.
  *
- * STATUS: written without a Java compiler at hand. Not compiled, not converted
- * to a CAP file, not run. model/mlkem.py does the same steps on the same
- * arrays and agrees with OpenSSL; this file is its line-by-line counterpart.
+ * STATUS: compiles, and on a PC it gives the same keys, ciphertexts and
+ * secrets as model/mlkem.py, which agrees with OpenSSL
+ * (test/run_jvm_checks.sh). Not converted to a CAP file and never run on a
+ * card or in a card simulator.
  *
  * NOT PROTECTED against timing or power analysis. The remainder operator, the
  * sampling loops and the comparisons run on secret values. Do not use this to
@@ -16,6 +17,12 @@
  * Keccak work array. Vectors that do not fit are kept in the caller's key and
  * ciphertext buffers in their packed form, or are computed again when needed.
  * That costs time; speed on a card is not measured.
+ *
+ * With a short work array of POLY_WORK_KEEP_LEN (1792 shorts, 2048 bytes more)
+ * the vector of an encryption is built once and kept, instead of being built
+ * again for each of its five uses. Counted in the model, an encapsulation then
+ * does 39% fewer multiplications and 19% fewer Keccak permutations, and a
+ * decapsulation 33% and 19% fewer. The results are the same bytes.
  */
 package com.kestosystems.javacard.pqc;
 
@@ -30,8 +37,14 @@ public final class MlKem1024 {
     public static final short SEED_LEN = 64;        // d || z for key generation
     public static final short MSG_LEN = 32;         // m for encapsulation
 
-    /** Length of the short work array the caller hands in. It should be transient. */
+    /** Smallest length of the short work array the caller hands in. It should be transient. */
     public static final short POLY_WORK_LEN = 768;
+    /**
+     * A short work array of at least this length makes encapsulation and
+     * decapsulation keep the vector of an encryption instead of building it
+     * again for every use: faster, for 1024 more shorts.
+     */
+    public static final short POLY_WORK_KEEP_LEN = 1792;
     /** Length of the byte work array the caller hands in. It should be transient. */
     public static final short BYTE_WORK_LEN = 256;
 
@@ -44,6 +57,8 @@ public final class MlKem1024 {
     private static final short PA = 0;
     private static final short PB = 256;
     private static final short PC = 512;
+    // Four more, for the vector of an encryption. Only with POLY_WORK_KEEP_LEN.
+    private static final short PY = 768;
 
     // Layout of the byte work array.
     private static final short T_K = 0;         // shared secret candidate, or rho
@@ -57,18 +72,22 @@ public final class MlKem1024 {
     private final byte[] t;
     private final short[] zetas;
     private final short[] gammas;
+    /** Set once, from the length of the short work array. */
+    private final boolean keep;
 
     /**
      * Call at installation only: this allocates two tables of 128 shorts.
      *
      * @param keccak   used by this object while one of its methods runs
-     * @param polyWork POLY_WORK_LEN shorts
+     * @param polyWork POLY_WORK_LEN shorts, or POLY_WORK_KEEP_LEN to trade
+     *                 memory for speed. A length in between gives the slow way.
      * @param byteWork BYTE_WORK_LEN bytes
      */
     public MlKem1024(Keccak keccak, short[] polyWork, byte[] byteWork) {
         kc = keccak;
         w = polyWork;
         t = byteWork;
+        keep = (short) polyWork.length >= POLY_WORK_KEEP_LEN;
         zetas = new short[128];
         gammas = new short[128];
 
@@ -436,6 +455,19 @@ public final class MlKem1024 {
     }
 
     /**
+     * Where polynomial j of the vector of an encryption is, in the NTT domain:
+     * kept since the start of encrypt, or else built now in PB.
+     */
+    private short vector(short j) {
+        if (keep) {
+            return (short) (PY + (short) (256 * j));
+        }
+        cbd2(PB, t, T_R, (byte) j);
+        ntt(PB);
+        return PB;
+    }
+
+    /**
      * K-PKE.Encrypt (FIPS 203 Algorithm 14) with the randomness at t[T_R].
      * With compare set, the result is compared with ct and nothing is written.
      * Returns 0 if written, or if everything was equal.
@@ -447,13 +479,18 @@ public final class MlKem1024 {
         short diff = 0;
         short i;
         short j;
+        if (keep) {
+            for (j = 0; j < K; j++) {
+                short y = (short) (PY + (short) (256 * j));
+                cbd2(y, tb, T_R, (byte) j);
+                ntt(y);
+            }
+        }
         for (i = 0; i < K; i++) {
             zero(PC);
             for (j = 0; j < K; j++) {
                 sampleNtt(PA, ek, (short) (ekOff + 1536), (byte) i, (byte) j);
-                cbd2(PB, tb, T_R, (byte) j);
-                ntt(PB);
-                baseMulAcc(PC, PA, PB);
+                baseMulAcc(PC, PA, vector(j));
             }
             invNtt(PC);
             cbd2(PA, tb, T_R, (byte) (short) (K + i));
@@ -464,9 +501,7 @@ public final class MlKem1024 {
         zero(PC);
         for (j = 0; j < K; j++) {
             unpack(PA, (short) 12, ek, (short) (ekOff + (short) (384 * j)));
-            cbd2(PB, tb, T_R, (byte) j);
-            ntt(PB);
-            baseMulAcc(PC, PA, PB);
+            baseMulAcc(PC, PA, vector(j));
         }
         invNtt(PC);
         cbd2(PA, tb, T_R, (byte) (short) (2 * K));

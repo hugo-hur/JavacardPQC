@@ -5,22 +5,39 @@ knows about any particular applet or product.
 
 ## Status
 
-**The Java code has never been compiled or run.** It was written on a machine
-without Java. What has been checked is a Python model of each algorithm that
-does the same steps on the same arrays, with the same 16-bit limits. The Java
-files are line-by-line counterparts of those models. Until the Java code has
-been compiled, converted to a CAP file and tested, treat it as a draft.
+**The Java code compiles and, run on a PC, computes the same values as the
+checked models. It has never been converted to a CAP file and never run on a
+card or in a card simulator.**
+
+Each algorithm has a Python model that does the same steps on the same arrays,
+with the same 16-bit limits. The models are checked against outside references
+(table below). The Java files are line-by-line counterparts of the models, and
+`test/run_jvm_checks.sh` runs the Java on a PC and compares: 664 checks over
+60 hash cases, 3 ML-KEM key pairs with each size of work array, and 3 LMS keys
+with 71 signatures, one of them the RFC 8554 key of height 10.
+
+What that run does not show:
+
+- Whether the Java Card converter accepts the code. A scan of the compiled
+  classes found no instruction that needs 32-bit integers, long, float or
+  double; the converter has more rules than that.
+- Anything about a card: its own SHA-256, its speed, its memory. On the PC the
+  card's classes are replaced by the small stubs in `test/stubs`.
 
 | Part | Java file | Model | What the model was checked against |
 |---|---|---|---|
 | SHA3-256, SHA3-512, SHAKE128, SHAKE256 | `Keccak.java` | `model/keccak.py` | Python's `hashlib`, 60 comparisons |
-| ML-KEM-1024 (FIPS 203): key generation, encapsulation, decapsulation | `MlKem1024.java` | `model/mlkem.py` | OpenSSL 3.5: both keys, encapsulation, decapsulation and the answer to a damaged ciphertext |
+| ML-KEM-1024 (FIPS 203): key generation, encapsulation, decapsulation | `MlKem1024.java` | `model/mlkem.py` | OpenSSL 3.5: both keys, encapsulation, decapsulation and the answer to a damaged ciphertext, with each of the two sizes of work array; and the two sizes against each other |
 | LMS (RFC 8554): key generation and signing, heights 5 and 10, W4 and W8 | `Lms.java` | `model/lms.py` | The public key of RFC 8554 Test Case 2 (height 10, W4), and a separate verifier written from the RFC |
 
-Run the model checks with:
+Run the model checks, and then the Java against the models, with:
 
 ```bash
 python3 model/run_checks.py --slow
+```
+
+```bash
+test/run_jvm_checks.sh --slow
 ```
 
 Not here: verification of LMS signatures (it runs off the card), HSS (several
@@ -30,7 +47,11 @@ LMS trees in levels), and other ML-KEM sizes.
 
 ```
 src/com/kestosystems/javacard/pqc/   the library: Keccak, MlKem1024, Lms
-model/                               the Python models and their checks
+model/                               the Python models, their checks, and the
+                                     test values for the Java (make_vectors.py)
+test/jvm/                            runs the library on a PC against those values
+test/stubs/                          PC stand-ins for the card's own classes;
+                                     never loaded onto a card
 ```
 
 ## Rules the code follows
@@ -68,12 +89,26 @@ model/                               the Python models and their checks
 - The caller supplies the random bytes, so the functions are the "internal"
   ones of FIPS 203.
 - Working memory is three polynomials (768 shorts) and 256 bytes, plus 252
-  bytes for Keccak. To stay that small, some vectors are computed several
-  times. Speed on a card is not measured and is expected to be slow.
+  bytes for Keccak. To stay that small, the secret vector of an encryption is
+  built again for each of its five uses.
+- Handing in a short work array of 1792 shorts (`POLY_WORK_KEEP_LEN`, 2048
+  bytes more) makes encapsulation and decapsulation build that vector once and
+  keep it. The results are the same bytes. Counted in the model, per call:
+
+  | | Multiplications, small | kept | Keccak permutations, small | kept |
+  |---|---|---|---|---|
+  | Encapsulation | 36480 | 22144 (39% fewer) | 86 | 70 (19% fewer) |
+  | Decapsulation | 43776 | 29440 (33% fewer) | 86 | 70 (19% fewer) |
+
+  These are counts of operations, not times. Speed on a card is not measured
+  and is expected to be slow in both modes. Key generation is the same in both.
+- The work arrays are not wiped after a call. They hold secret values (the
+  shared secret, the encryption randomness and, in the larger array, the
+  vector), so they should be transient arrays that only the applet can reach.
 
 ## Open
 
-- Compile, convert and test the Java code. Nothing below can be settled before.
+- Convert the Java code to a CAP file and test it in a simulator and on a card.
 - Speed and memory on a real card.
 - Licence.
 - How an applet takes the library in: as a library package of its own on the

@@ -16,7 +16,8 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from keccak import Keccak
 from lms import D_INTR, D_LEAF, D_MESG, D_PBLC, Lms, WORK_LEN
-from mlkem import Q, MlKem1024, compress, decompress, mul
+import mlkem
+from mlkem import POLY_WORK_KEEP_LEN, POLY_WORK_LEN, Q, MlKem1024, compress, decompress, mul
 
 
 def check_keccak():
@@ -60,11 +61,13 @@ def check_mlkem_arithmetic():
     print("ml-kem: mul, compress and decompress agree with plain arithmetic")
 
 
-def check_mlkem_openssl(trials=2):
+def check_mlkem_openssl(poly_work_len, trials=2):
+    name = "keeping the vector" if poly_work_len >= POLY_WORK_KEEP_LEN else "small memory"
     if shutil.which("openssl") is None:
-        print("ml-kem: SKIPPED, no openssl")
+        print(f"ml-kem, {name}: SKIPPED, no openssl")
         return
-    kem = MlKem1024(Keccak(), [0] * 768, bytearray(256))
+    kem = MlKem1024(Keccak(), [0] * poly_work_len, bytearray(256))
+    assert kem.keep == (poly_work_len >= POLY_WORK_KEEP_LEN)
     tmp = tempfile.mkdtemp()
 
     def run(*args):
@@ -108,7 +111,63 @@ def check_mlkem_openssl(trials=2):
     ek2[1] |= 0x0F
     assert not kem.check_encaps_key(ek2, 0)
     shutil.rmtree(tmp)
-    print(f"ml-kem: {trials} key pairs agree with OpenSSL (keys, encaps, decaps, rejection)")
+    print(f"ml-kem, {name}: {trials} key pairs agree with OpenSSL (keys, encaps, decaps, rejection)")
+
+
+def check_mlkem_modes():
+    """Both sizes of work array give the same bytes; and what the larger one saves."""
+    small = MlKem1024(Keccak(), [0] * POLY_WORK_LEN, bytearray(256))
+    # One short less than needed must not switch the mode on.
+    assert not MlKem1024(Keccak(), [0] * (POLY_WORK_KEEP_LEN - 1), bytearray(256)).keep
+    # A work array full of rubbish, to show that nothing left in it is used.
+    keep = MlKem1024(Keccak(), [random.randrange(Q) for _ in range(POLY_WORK_KEEP_LEN)], bytearray(256))
+    assert keep.keep and not small.keep
+    count = {"mul": 0, "permute": 0}
+    plain_mul, plain_permute = mlkem.mul, Keccak.permute
+
+    def counted_mul(a, b):
+        count["mul"] += 1
+        return plain_mul(a, b)
+
+    def counted_permute(self):
+        count["permute"] += 1
+        plain_permute(self)
+
+    def work(f, *args):
+        count["mul"] = count["permute"] = 0
+        mlkem.mul, Keccak.permute = counted_mul, counted_permute
+        try:
+            f(*args)
+        finally:
+            mlkem.mul, Keccak.permute = plain_mul, plain_permute
+        return count["mul"], count["permute"]
+
+    totals = {}
+    trials = 3
+    for trial in range(trials):
+        dz, m = os.urandom(64), os.urandom(32)
+        out = {}
+        for kem in (small, keep):
+            ek, dk = bytearray(1568), bytearray(3168)
+            ct, ss, ss2, ss3 = bytearray(1568), bytearray(32), bytearray(32), bytearray(32)
+            kem.key_gen(dz, 0, ek, 0, dk, 0)
+            enc = work(kem.encaps, ek, 0, m, 0, ct, 0, ss, 0)
+            dec = work(kem.decaps, dk, 0, ct, 0, ss2, 0)
+            assert ss2 == ss
+            bad = bytearray(ct)
+            bad[trial * 500 + 9] ^= 0x04
+            kem.decaps(dk, 0, bad, 0, ss3, 0)
+            assert ss3 != ss
+            out[kem.keep] = (bytes(ek), bytes(dk), bytes(ct), bytes(ss), bytes(ss3))
+            t = totals.setdefault(kem.keep, [0, 0, 0, 0])
+            for n, v in enumerate(enc + dec):
+                t[n] += v
+        assert out[False] == out[True], "the two modes disagree"
+    print(f"ml-kem: both sizes of work array give the same keys, ciphertexts and secrets ({trials} trials)")
+    for n, what in enumerate(("encaps multiplications", "encaps Keccak permutations",
+                              "decaps multiplications", "decaps Keccak permutations")):
+        a, b = totals[False][n] / trials, totals[True][n] / trials
+        print(f"ml-kem:   {what}: {a:.0f} small, {b:.0f} keeping the vector ({100 * (a - b) / a:.0f}% less)")
 
 
 def lms_verify(pub, msg, sig):
@@ -205,7 +264,9 @@ def check_lms_rfc8554():
 if __name__ == "__main__":
     check_keccak()
     check_mlkem_arithmetic()
-    check_mlkem_openssl()
+    check_mlkem_openssl(POLY_WORK_LEN)
+    check_mlkem_openssl(POLY_WORK_KEEP_LEN)
+    check_mlkem_modes()
     check_lms()
     if "--slow" in sys.argv:
         check_lms_rfc8554()

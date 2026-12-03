@@ -3,10 +3,11 @@
  * signing with one tree, on the card's own SHA-256. Verification is not here;
  * it runs off the card.
  *
- * STATUS: written without a Java compiler at hand. Not compiled, not converted
- * to a CAP file, not run. model/lms.py does the same steps on the same arrays;
- * its public key equals RFC 8554 Test Case 2 and its signatures pass a
- * separate verifier. This file is its line-by-line counterpart.
+ * STATUS: compiles, and on a PC it gives the same keys and signatures as
+ * model/lms.py (test/run_jvm_checks.sh), whose public key equals RFC 8554 Test
+ * Case 2 and whose signatures pass a separate verifier. On the PC the SHA-256
+ * is the PC's, not a card's. Not converted to a CAP file and never run on a
+ * card or in a card simulator.
  *
  * THE CALLER OWNS THE SIGNATURE NUMBER. A number q that signs two different
  * messages gives the private key away. This class keeps no counter and starts

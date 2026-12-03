@@ -13,8 +13,11 @@ EK_LEN = 1568
 DK_LEN = 3168
 CT_LEN = 1568
 SS_LEN = 32
-# polynomial slots in the work array of 768 shorts
+# polynomial slots in the work array of shorts
 PA, PB, PC = 0, 256, 512
+PY = 768                    # four more, only in a work array of POLY_WORK_KEEP_LEN
+POLY_WORK_LEN = 768
+POLY_WORK_KEEP_LEN = 1792
 # layout of the 256-byte scratch array
 T_K, T_R, T_M, T_KBAR, T_BUF = 0, 32, 64, 96, 128
 
@@ -87,7 +90,9 @@ def decompress(y, d):
 class MlKem1024:
     def __init__(self, keccak, w, t):
         self.kc = keccak
-        self.w = w          # 768 shorts: three polynomials
+        self.w = w          # 768 shorts: three polynomials; 1792: seven
+        assert len(w) >= POLY_WORK_LEN
+        self.keep = len(w) >= POLY_WORK_KEEP_LEN    # room to keep the vector of an encryption
         self.t = t          # 256 bytes
         self.zetas = [0] * 128
         self.gammas = [0] * 128
@@ -296,17 +301,28 @@ class MlKem1024:
             bad |= self.unpack(PA, 12, ek, ek_off + 384 * j)
         return bad == 0
 
+    def vector(self, j):
+        """Where polynomial j of the encryption vector is, in the NTT domain.
+        Kept from the start of encrypt, or else built now in PB."""
+        if self.keep:
+            return PY + 256 * j
+        self.cbd2(PB, self.t, T_R, j)
+        self.ntt(PB)
+        return PB
+
     def encrypt(self, ek, ek_off, m, m_off, ct, ct_off, compare):
         """K-PKE.Encrypt with the randomness at t[T_R]. Returns 0 if written or equal."""
         t, w = self.t, self.w
         diff = 0
+        if self.keep:
+            for j in range(K):
+                self.cbd2(PY + 256 * j, t, T_R, j)
+                self.ntt(PY + 256 * j)
         for i in range(K):
             self.zero(PC)
             for j in range(K):
                 self.sample_ntt(PA, ek, ek_off + 1536, i, j)
-                self.cbd2(PB, t, T_R, j)
-                self.ntt(PB)
-                self.base_mul_acc(PC, PA, PB)
+                self.base_mul_acc(PC, PA, self.vector(j))
             self.inv_ntt(PC)
             self.cbd2(PA, t, T_R, K + i)
             self.add_poly(PC, PA)
@@ -314,9 +330,7 @@ class MlKem1024:
         self.zero(PC)
         for j in range(K):
             self.unpack(PA, 12, ek, ek_off + 384 * j)
-            self.cbd2(PB, t, T_R, j)
-            self.ntt(PB)
-            self.base_mul_acc(PC, PA, PB)
+            self.base_mul_acc(PC, PA, self.vector(j))
         self.inv_ntt(PC)
         self.cbd2(PA, t, T_R, 2 * K)
         self.add_poly(PC, PA)

@@ -1,10 +1,9 @@
 /*
  * Keccak (FIPS 202): SHA3-256, SHA3-512, SHAKE128 and SHAKE256 for Java Card.
  *
- * STATUS: written without a Java compiler at hand. Not compiled, not converted
- * to a CAP file, not run. model/keccak.py does the same steps on the same
- * arrays and agrees with a reference implementation; this file is its
- * line-by-line counterpart.
+ * STATUS: compiles, and on a PC it gives the same output as model/keccak.py,
+ * which agrees with a reference implementation (test/run_jvm_checks.sh).
+ * Not converted to a CAP file and never run on a card or in a card simulator.
  *
  * Only byte and short are used, so the code needs no 32-bit integer support.
  * A 64-bit lane is eight bytes, least significant byte first, which is also
