@@ -184,6 +184,16 @@ public final class Lms {
         md1.doFinal(b, W_K, (short) 32, out, outOff);
     }
 
+    /**
+     * Every public operation starts from empty digests. A call that threw
+     * between an update and its doFinal (bad offsets, a torn command) would
+     * otherwise leave input in a digest and change the next call's result.
+     */
+    private void resetDigests() {
+        md1.reset();
+        md2.reset();
+    }
+
     // ---- key generation ----------------------------------------------------------
 
     /**
@@ -194,6 +204,7 @@ public final class Lms {
      */
     public void generatePair(byte[] seed, short seedOff, byte[] id, short idOff, byte[] tree,
             short treeOff, short pair) {
+        resetDigests();
         byte[] b = wk;
         short half = (short) (1 << (short) (h - 1));
         if (pair < 0 || pair >= half) {
@@ -211,6 +222,7 @@ public final class Lms {
 
     /** After every pair: computes the rest of the tree, up to the root. */
     public void finishTree(byte[] id, short idOff, byte[] tree, short treeOff) {
+        resetDigests();
         byte[] b = wk;
         for (short r = (short) ((short) (1 << (short) (h - 1)) - 1); r >= 1; r--) {
             header(id, idOff, r, D_INTR);
@@ -246,6 +258,7 @@ public final class Lms {
     public short sign(byte[] seed, short seedOff, byte[] id, short idOff, byte[] tree,
             short treeOff, short q, byte[] msg, short msgOff, short msgLen, byte[] sig,
             short off) {
+        resetDigests();
         byte[] b = wk;
         short i;
         if (q < 0 || q >= (short) (1 << h)) {

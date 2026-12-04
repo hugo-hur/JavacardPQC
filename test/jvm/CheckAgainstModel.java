@@ -300,6 +300,17 @@ public final class CheckAgainstModel {
         yes("lms line " + line + ": signatureLength", lms.signatureLength() == want.length);
         byte[] sig = padded(want.length, rnd);
         byte[] sig0 = sig.clone();
+        // A call that fails half-way, with input already hashed (the message
+        // reaches past its array), must not change the next signature.
+        boolean threw = false;
+        try {
+            lms.sign(seed, (short) 0, id, (short) 0, lmsTree, (short) 0, q, msg, (short) 0,
+                    (short) (msg.length + 1), sig, (short) PAD);
+        } catch (RuntimeException e) {
+            threw = true;
+        }
+        yes("lms line " + line + ": a message past its array is refused", threw);
+        System.arraycopy(sig0, 0, sig, 0, sig.length);
         short len = lms.sign(seed, (short) 0, id, (short) 0, lmsTree, (short) 0, q, msg, (short) 0,
                 (short) msg.length, sig, (short) PAD);
         yes("lms line " + line + ": returned length", len == want.length);
