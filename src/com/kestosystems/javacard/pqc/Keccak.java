@@ -7,7 +7,8 @@
  * STATUS: compiles, and on a PC it gives the same output as model/keccak.py,
  * which agrees with a reference implementation (test/run_jvm_checks.sh).
  * The Java Card converter accepts it for a 3.0.5 card without 32-bit integers
- * (ant cap). Never run on a card or in a card simulator.
+ * (ant cap). It runs in the jCardSim simulator (test/run_sim_checks.sh).
+ * Never run on a card.
  *
  * Only byte and short are used, so the code needs no 32-bit integer support.
  * A 64-bit lane is eight bytes, least significant byte first, which is also
@@ -90,6 +91,14 @@ public final class Keccak {
         st[RATE] = (byte) rate;
         st[SUFFIX] = suffix;
         st[SQUEEZING] = (byte) 0;
+    }
+
+    /**
+     * Clears the whole work array: state, scratch and counters. Call init
+     * before the next use.
+     */
+    public void wipe() {
+        Util.arrayFillNonAtomic(st, (short) 0, WORK_LEN, (byte) 0);
     }
 
     /** Takes in more input. Not allowed after the first squeeze. */

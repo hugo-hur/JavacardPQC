@@ -19,7 +19,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from keccak import Keccak
 from lms import D_INTR, D_LEAF, D_MESG, D_PBLC, Lms, WORK_LEN
 import mlkem
-from mlkem import POLY_WORK_KEEP_LEN, POLY_WORK_LEN, Q, MlKem1024, compress, decompress, mul
+from mlkem import (POLY_WORK_KEEP_LEN, POLY_WORK_LEN, Q, MlKem1024, add, center, compress,
+                   decompress, mul, reduce, reduce_centered, sub)
 
 
 def check_keccak():
@@ -51,6 +52,15 @@ def check_keccak():
 
 
 def check_mlkem_arithmetic():
+    for x in range(-32768, 32768):
+        assert reduce(x) == x % Q
+        r = reduce_centered(x)
+        assert -(Q // 2) <= r <= Q // 2 and r % Q == x % Q
+    for a in range(Q):
+        assert center(a) % Q == a and -(Q // 2) <= center(a) <= Q // 2
+        for b in (0, 1, 1664, 1665, 3328, random.randrange(Q)):
+            assert add(a, b) == (a + b) % Q
+            assert sub(a, b) == (a - b) % Q
     for a in range(Q):
         for b in (0, 1, 2, 15, 16, 17, 255, 256, 1664, 1665, 3303, 3328, random.randrange(Q)):
             assert mul(a, b) == a * b % Q
@@ -60,7 +70,8 @@ def check_mlkem_arithmetic():
     for d in (1, 5, 11):
         for y in range(1 << d):
             assert decompress(y, d) == (y * Q + (1 << (d - 1))) >> d
-    print("ml-kem: mul, compress and decompress agree with plain arithmetic")
+    print("ml-kem: reduce for every short, and mul, add, sub, compress and decompress,"
+          " agree with plain arithmetic")
 
 
 def check_mlkem_openssl(poly_work_len, trials=2):
@@ -108,6 +119,7 @@ def check_mlkem_openssl(poly_work_len, trials=2):
         run("openssl", "pkeyutl", "-decap", "-inkey", priv, "-in", f"{tmp}/bad", "-secret", f"{tmp}/ss4")
         kem.decaps(dk, 0, bad, 0, out, 0)
         assert bytes(out) == open(f"{tmp}/ss4", "rb").read() and bytes(out) != ss, "implicit rejection"
+        assert not any(kem.w) and not any(kem.t) and not any(kem.kc.st), "work memory cleared"
     ek2 = bytearray(ek)
     ek2[0] = 0xFF
     ek2[1] |= 0x0F

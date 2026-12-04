@@ -13,6 +13,9 @@ import com.kestosystems.javacard.pqc.Lms;
 import com.kestosystems.javacard.pqc.MlKem1024;
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
@@ -105,6 +108,96 @@ public final class CheckAgainstModel {
         same("keccak in pieces, line " + line, want, out, 0);
     }
 
+    /** A private static method of MlKem1024, for the checks of every input below. */
+    private static MethodHandle handle(String name, Class<?>... args) throws ReflectiveOperationException {
+        Method m = MlKem1024.class.getDeclaredMethod(name, args);
+        m.setAccessible(true);
+        return MethodHandles.lookup().unreflect(m);
+    }
+
+    /**
+     * The arithmetic modulo Q, for every input it can get: reduce and
+     * reduceCentered for every short, mul, add and sub for every pair in
+     * [0, Q), compress for every value in [0, Q) and each d that is used.
+     */
+    private static void mlkemArithmetic() {
+        final int q = 3329;
+        try {
+            MethodHandle reduce = handle("reduce", short.class);
+            MethodHandle centered = handle("reduceCentered", short.class);
+            MethodHandle center = handle("center", short.class);
+            MethodHandle mul = handle("mul", short.class, short.class);
+            MethodHandle add = handle("add", short.class, short.class);
+            MethodHandle sub = handle("sub", short.class, short.class);
+            MethodHandle compress = handle("compress", short.class, short.class);
+            int bad = 0;
+            for (int x = -32768; x < 32768; x++) {
+                short r = (short) reduce.invokeExact((short) x);
+                short c = (short) centered.invokeExact((short) x);
+                if (r != Math.floorMod(x, q) || c < -1664 || c > 1664 || Math.floorMod(c - x, q) != 0) {
+                    bad++;
+                }
+            }
+            yes("reduce and reduceCentered of every short", bad == 0);
+            bad = 0;
+            for (int a = 0; a < q; a++) {
+                short c = (short) center.invokeExact((short) a);
+                if (c < -1664 || c > 1664 || Math.floorMod(c, q) != a) {
+                    bad++;
+                }
+            }
+            yes("center of every value below Q", bad == 0);
+            int badMul = 0;
+            int badAdd = 0;
+            int badSub = 0;
+            for (int a = 0; a < q; a++) {
+                for (int b = 0; b < q; b++) {
+                    if ((short) mul.invokeExact((short) a, (short) b) != a * b % q) {
+                        badMul++;
+                    }
+                    if ((short) add.invokeExact((short) a, (short) b) != (a + b) % q) {
+                        badAdd++;
+                    }
+                    if ((short) sub.invokeExact((short) a, (short) b) != Math.floorMod(a - b, q)) {
+                        badSub++;
+                    }
+                }
+            }
+            yes("mul of every pair below Q", badMul == 0);
+            yes("add of every pair below Q", badAdd == 0);
+            yes("sub of every pair below Q", badSub == 0);
+            bad = 0;
+            for (int d : new int[] {1, 5, 11}) {
+                for (int x = 0; x < q; x++) {
+                    int want = (int) ((((long) x << d) + 1664) / q) % (1 << d);
+                    if ((short) compress.invokeExact((short) x, (short) d) != want) {
+                        bad++;
+                    }
+                }
+            }
+            yes("compress of every value below Q, d = 1, 5 and 11", bad == 0);
+        } catch (Throwable e) {
+            yes("ml-kem arithmetic: " + e, false);
+        }
+    }
+
+    /** After a call, the work memory that call used must be all zero. */
+    private static void cleared(String what, short[] poly, byte[] bytes, byte[] kw) {
+        int used = poly.length >= MlKem1024.POLY_WORK_KEEP_LEN
+                ? MlKem1024.POLY_WORK_KEEP_LEN : MlKem1024.POLY_WORK_LEN;
+        boolean zero = true;
+        for (int i = 0; i < used; i++) {
+            zero &= poly[i] == 0;
+        }
+        for (byte b : bytes) {
+            zero &= b == 0;
+        }
+        for (byte b : kw) {
+            zero &= b == 0;
+        }
+        yes(what + ": work memory cleared", zero);
+    }
+
     private static void mlkem(String[] f, int line, short polyLen, Random rnd) {
         String what = "ml-kem line " + line + ", " + polyLen + " shorts";
         byte[] dz = hex(f[1]);
@@ -130,6 +223,7 @@ public final class CheckAgainstModel {
         byte[] ek0 = ek.clone();
         byte[] dk0 = dk.clone();
         kem.keyGen(dz, (short) 0, ek, (short) PAD, dk, (short) PAD);
+        cleared(what + ": keyGen", poly, bytes, kw);
         same(what + ": encapsulation key", ekWant, ek, PAD);
         same(what + ": decapsulation key", dkWant, dk, PAD);
         untouched(what + ": ek", ek, ek0, MlKem1024.EK_LEN);
@@ -145,6 +239,7 @@ public final class CheckAgainstModel {
         byte[] ct0 = ct.clone();
         byte[] ss0 = ss.clone();
         kem.encaps(ek, (short) PAD, m, (short) 0, ct, (short) PAD, ss, (short) PAD);
+        cleared(what + ": encaps", poly, bytes, kw);
         same(what + ": ciphertext", ctWant, ct, PAD);
         same(what + ": secret from encaps", ssWant, ss, PAD);
         untouched(what + ": ct", ct, ct0, MlKem1024.CT_LEN);
@@ -153,10 +248,12 @@ public final class CheckAgainstModel {
         byte[] out = padded(MlKem1024.SS_LEN, rnd);
         byte[] out0 = out.clone();
         kem.decaps(dk, (short) PAD, ct, (short) PAD, out, (short) PAD);
+        cleared(what + ": decaps", poly, bytes, kw);
         same(what + ": secret from decaps", ssWant, out, PAD);
         untouched(what + ": decaps out", out, out0, MlKem1024.SS_LEN);
         same(what + ": decaps changed the ciphertext", ctWant, ct, PAD);
         kem.decaps(dk, (short) PAD, bad, (short) 0, out, (short) PAD);
+        cleared(what + ": decaps of a damaged ciphertext", poly, bytes, kw);
         same(what + ": secret for a damaged ciphertext", badSs, out, PAD);
         same(what + ": decaps changed the key", dkWant, dk, PAD);
     }
@@ -212,6 +309,7 @@ public final class CheckAgainstModel {
 
     public static void main(String[] args) throws IOException {
         Random rnd = new Random(1);
+        mlkemArithmetic();
         int line = 0;
         int[] kinds = new int[4];
         try (BufferedReader in = Files.newBufferedReader(Paths.get(args[0]), StandardCharsets.US_ASCII)) {

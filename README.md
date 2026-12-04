@@ -12,13 +12,16 @@ Java Card 3.0.5 card without 32-bit integers. It has never been run on a card.**
 Each algorithm has a Python model that does the same steps on the same arrays,
 with the same 16-bit limits. The models are checked against outside references
 (table below). The Java files are line-by-line counterparts of the models, and
-`test/run_jvm_checks.sh` runs the Java on a PC and compares: 664 checks over
+`test/run_jvm_checks.sh` runs the Java on a PC and compares: 706 checks over
 60 hash cases, 3 ML-KEM key pairs with each size of work array, and 3 LMS keys
-with 71 signatures, one of them the RFC 8554 key of height 10.
+with 71 signatures, one of them the RFC 8554 key of height 10. The ML-KEM
+arithmetic modulo Q is checked for every input it can get (every pair for
+multiplication), and `test/check_branch_free.py` checks on the bytecode that
+it has no jumps and that nothing in MlKem1024 divides.
 
 `ant cap` runs Oracle's converter and its verifier on the library, for Java
 Card 3.0.5 and with 32-bit integers switched off: 0 errors. The CAP file's
-components for the card are about 6.6 KB, 5.0 KB of it code. That the
+components for the card are about 6.9 KB, 5.2 KB of it code. That the
 converter does refuse 32-bit integers was checked with a scratch copy that
 used one.
 
@@ -118,6 +121,7 @@ src/com/kestosystems/javacard/pqc/   the library: Keccak, MlKem1024, Lms
 model/                               the Python models, their checks, and the
                                      test values for the Java (make_vectors.py)
 test/jvm/                            runs the library on a PC against those values
+test/check_branch_free.py            checks the ML-KEM bytecode for jumps and division
 test/stubs/                          PC stand-ins for the card's own classes;
                                      never loaded onto a card
 test/applet/                         a test applet: the library behind card commands
@@ -156,8 +160,18 @@ build.xml                            converts the library (ant cap) and the test
 
 ### ML-KEM-1024
 
-- **No protection against timing or power analysis.** Do not hold a real key
-  with this code before that has been dealt with.
+- **Side channels: no secret branches, but no masking.** No branch, loop
+  count, division or remainder depends on a secret value. The arithmetic
+  modulo Q chooses with masks instead of `if` and reduces without `%`, using
+  4096 = 767 mod Q; the bits of the message are taken and set without
+  branches; the ciphertext check and implicit rejection do not branch on the
+  result. Rejection sampling branches only on the public matrix seed. The
+  work arrays and the Keccak state are cleared at the end of each call.
+- **Not done:** masking or shuffling against power and electromagnetic
+  analysis. The values still show in a trace, and an attacker who holds the
+  card can train on a card of the same kind loaded with this public code. Not
+  known: whether the card's interpreter takes the same time for one bytecode
+  whatever its operands are. No timing has been measured on a card.
 - The caller supplies the random bytes, so the functions are the "internal"
   ones of FIPS 203.
 - Working memory is three polynomials (768 shorts) and 256 bytes, plus 252

@@ -31,41 +31,50 @@ def s(x):
     return x
 
 
+def center(a):
+    """a in [0, Q) as the same value modulo Q in [-HALF_Q, HALF_Q]."""
+    return s(a - (Q & s(s(HALF_Q - a) >> 15)))
+
+
+def fold(x):
+    """Any short as the same value modulo Q in [-1534, 5629]: 4096 = 767 mod Q."""
+    x = s(s(s(x >> 12) * 767) + (x & 0xFFF))
+    return s(s(s(x >> 12) * 767) + (x & 0xFFF))
+
+
+def reduce(x):
+    """Any short mod Q, in [0, Q), with masks instead of branches."""
+    x = fold(x)
+    x = s(x + (Q & s(x >> 15)))
+    x = s(x - Q)
+    return s(x + (Q & s(x >> 15)))
+
+
+def reduce_centered(x):
+    """Any short mod Q, in [-HALF_Q, HALF_Q]."""
+    x = fold(x)
+    x = s(x - (Q & s(s(HALF_Q - x) >> 15)))
+    return s(x - (Q & s(s(HALF_Q - x) >> 15)))
+
+
 def mul(a, b):
     """a * b mod Q for a, b in [0, Q), with 16-bit intermediates only."""
-    if a > HALF_Q:
-        a = s(a - Q)
-    r = s(a * (b >> 8))
-    r = s(r % Q) if r >= 0 else -s((-r) % Q)       # Java: sign follows the dividend
-    if r > HALF_Q:
-        r = s(r - Q)
-    elif r < -HALF_Q:
-        r = s(r + Q)
-    r = s(r << 4)
-    r = s(r % Q) if r >= 0 else -s((-r) % Q)
-    r = s(r + s(a * ((b >> 4) & 15)))
-    r = s(r % Q) if r >= 0 else -s((-r) % Q)
-    if r > HALF_Q:
-        r = s(r - Q)
-    elif r < -HALF_Q:
-        r = s(r + Q)
-    r = s(r << 4)
-    r = s(r % Q) if r >= 0 else -s((-r) % Q)
-    r = s(r + s(a * (b & 15)))
-    r = s(r % Q) if r >= 0 else -s((-r) % Q)
-    if r < 0:
-        r = s(r + Q)
-    return r
+    a = center(a)
+    r = reduce_centered(s(a * (b >> 8)))
+    r = reduce_centered(s(r << 4))
+    r = reduce_centered(s(r + s(a * ((b >> 4) & 15))))
+    r = reduce_centered(s(r << 4))
+    return reduce(s(r + s(a * (b & 15))))
 
 
 def add(a, b):
-    r = s(a + b)
-    return r - Q if r >= Q else r
+    r = s(s(a + b) - Q)
+    return s(r + (Q & s(r >> 15)))
 
 
 def sub(a, b):
     r = s(a - b)
-    return r + Q if r < 0 else r
+    return s(r + (Q & s(r >> 15)))
 
 
 def compress(x, d):
@@ -73,12 +82,10 @@ def compress(x, d):
     res = 0
     for _ in range(d):
         r = s(r << 1)
-        res = s(res << 1)
-        if r >= Q:
-            r = s(r - Q)
-            res |= 1
-    if r > HALF_Q:
-        res = s(res + 1)
+        ge = ~s(s(r - Q) >> 15)                     # -1 (all ones) if r >= Q, else 0
+        r = s(r - (Q & ge))
+        res = s(s(res << 1) | (ge & 1))
+    res = s(res + (s(s(HALF_Q - r) >> 15) & 1))
     return res & ((1 << d) - 1)
 
 
@@ -257,8 +264,8 @@ class MlKem1024:
                 acc = nx >> (8 - have)
             if d != 12:
                 v = decompress(v, d)
-            elif v >= Q:
-                bad = 1
+            else:
+                bad |= s(s(Q - 1 - v) >> 15) & 1
             w[p + n] = v
         return bad
 
@@ -270,6 +277,14 @@ class MlKem1024:
         kc.squeeze(out, out_off, 32)
 
     # ---- ML-KEM ------------------------------------------------------------
+    def wipe(self):
+        """Clear the work arrays and the Keccak state, as the card code does after each call."""
+        for i in range(POLY_WORK_KEEP_LEN if self.keep else POLY_WORK_LEN):
+            self.w[i] = 0
+        for i in range(len(self.t)):
+            self.t[i] = 0
+        self.kc.wipe()
+
     def key_gen(self, dz, dz_off, ek, ek_off, dk, dk_off):
         kc, t = self.kc, self.t
         kc.init(Keccak.SHA3_512_RATE, Keccak.SUFFIX_SHA3)
@@ -297,6 +312,7 @@ class MlKem1024:
         self.hash_h(ek, ek_off, EK_LEN, dk, dk_off + 3104)
         for i in range(32):
             dk[dk_off + 3136 + i] = dz[dz_off + 32 + i]
+        self.wipe()
 
     def check_encaps_key(self, ek, ek_off):
         bad = 0
@@ -338,8 +354,8 @@ class MlKem1024:
         self.cbd2(PA, t, T_R, 2 * K)
         self.add_poly(PC, PA)
         for n in range(256):
-            if (m[m_off + (n >> 3)] >> (n & 7)) & 1:
-                w[PC + n] = add(w[PC + n], 1665)
+            bit = (m[m_off + (n >> 3)] >> (n & 7)) & 1
+            w[PC + n] = add(w[PC + n], 1665 & -bit)
         diff |= self.pack(PC, 5, ct, ct_off + 1408, compare)
         return diff
 
@@ -353,6 +369,7 @@ class MlKem1024:
         self.encrypt(ek, ek_off, m, m_off, ct, ct_off, False)
         for i in range(32):
             ss[ss_off + i] = t[T_K + i]
+        self.wipe()
 
     def decaps(self, dk, dk_off, ct, ct_off, ss, ss_off):
         kc, t, w = self.kc, self.t, self.w
@@ -367,8 +384,7 @@ class MlKem1024:
         for i in range(32):
             t[T_M + i] = 0
         for n in range(256):
-            if compress(sub(w[PA + n], w[PC + n]), 1):
-                t[T_M + (n >> 3)] |= 1 << (n & 7)
+            t[T_M + (n >> 3)] |= compress(sub(w[PA + n], w[PC + n]), 1) << (n & 7)
         kc.init(Keccak.SHA3_512_RATE, Keccak.SUFFIX_SHA3)
         kc.absorb(t, T_M, 32)
         kc.absorb(dk, dk_off + 3104, 32)
@@ -378,6 +394,7 @@ class MlKem1024:
         kc.absorb(ct, ct_off, CT_LEN)
         kc.squeeze(t, T_KBAR, 32)
         diff = self.encrypt(dk, dk_off + 1536, t, T_M, ct, ct_off, True)
-        mask = 0xFF if diff else 0x00               # card code: (short)(-diff) >> 15
+        mask = (s(-diff) >> 15) & 0xFF              # 0 if equal, 0xFF if not
         for i in range(32):
             ss[ss_off + i] = (t[T_K + i] & (mask ^ 0xFF)) | (t[T_KBAR + i] & mask)
+        self.wipe()

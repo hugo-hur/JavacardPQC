@@ -9,12 +9,18 @@
  * STATUS: compiles, and on a PC it gives the same keys, ciphertexts and
  * secrets as model/mlkem.py, which agrees with OpenSSL
  * (test/run_jvm_checks.sh). The Java Card converter accepts it for a 3.0.5
- * card without 32-bit integers (ant cap). Never run on a card or in a card
- * simulator.
+ * card without 32-bit integers (ant cap). It runs in the jCardSim simulator
+ * (test/run_sim_checks.sh). Never run on a card.
  *
- * NOT PROTECTED against timing or power analysis. The remainder operator, the
- * sampling loops and the comparisons run on secret values. Do not use this to
- * hold a real key before that has been dealt with.
+ * SIDE CHANNELS. No branch, loop count, division or remainder depends on a
+ * secret value: the arithmetic modulo Q chooses with masks, the bits of the
+ * message are taken and set without branches, and the ciphertext check and
+ * implicit rejection do not branch on the result. Rejection sampling branches
+ * only on the public matrix seed. Work arrays and the Keccak state are cleared
+ * at the end of each call. NOT DONE: masking or shuffling against power and
+ * electromagnetic analysis, so the values themselves still show in a trace.
+ * Whether the card's interpreter takes equal time for every value of one
+ * bytecode is not known, and no timing has been measured on a card.
  *
  * Only byte and short are used, so the code needs no 32-bit integer support.
  * Working memory is three polynomials (768 shorts) and 256 bytes, plus the
@@ -54,7 +60,6 @@ public final class MlKem1024 {
 
     private static final short Q = 3329;
     private static final short HALF_Q = 1664;
-    private static final short NEG_HALF_Q = (short) -1664;
     private static final short K = 4;
 
     // The three polynomials in the short work array.
@@ -113,69 +118,82 @@ public final class MlKem1024 {
     }
 
     // ---- arithmetic modulo Q -------------------------------------------------
+    //
+    // No branch and no division depends on a value here: a choice is made with
+    // a mask, (short) (x >> 15), which is all ones for a negative x and zero
+    // otherwise. The values are secret during key generation and decapsulation.
+    // Whether the card's interpreter takes the same time for every value of
+    // one bytecode, for example a multiplication, is not known.
 
-    /** a * b mod Q for a and b in [0, Q). No intermediate value leaves 16 bits. */
+    /** a in [0, Q) as the same value modulo Q in [-HALF_Q, HALF_Q]. */
+    private static short center(short a) {
+        return (short) (a - (short) (Q & (short) ((short) (HALF_Q - a) >> 15)));
+    }
+
+    /**
+     * Any short x as the same value modulo Q in [-1534, 5629], from
+     * 4096 = 767 mod Q, applied twice: first into [-6136, 9464].
+     */
+    private static short fold(short x) {
+        x = (short) ((short) ((short) (x >> 12) * 767) + (short) (x & 0xFFF));
+        return (short) ((short) ((short) (x >> 12) * 767) + (short) (x & 0xFFF));
+    }
+
+    /** Any short x mod Q, in [0, Q). */
+    private static short reduce(short x) {
+        x = fold(x);
+        x = (short) (x + (short) (Q & (short) (x >> 15)));      // [0, 5629]
+        x = (short) (x - Q);
+        return (short) (x + (short) (Q & (short) (x >> 15)));
+    }
+
+    /** Any short x mod Q, in [-HALF_Q, HALF_Q]. */
+    private static short reduceCentered(short x) {
+        x = fold(x);
+        x = (short) (x - (short) (Q & (short) ((short) (HALF_Q - x) >> 15)));  // [-1664, 2300]
+        return (short) (x - (short) (Q & (short) ((short) (HALF_Q - x) >> 15)));
+    }
+
+    /**
+     * a * b mod Q for a and b in [0, Q). b is taken four bits at a time, so no
+     * intermediate value leaves 16 bits: |a| <= 1664 after centring, and each
+     * sum stays within 1664 * 16 = 26624.
+     */
     private static short mul(short a, short b) {
-        if (a > HALF_Q) {
-            a = (short) (a - Q);
-        }
-        short r = (short) (a * (short) (b >> 8));
-        r = (short) (r % Q);
-        if (r > HALF_Q) {
-            r = (short) (r - Q);
-        } else if (r < NEG_HALF_Q) {
-            r = (short) (r + Q);
-        }
-        r = (short) (r << 4);
-        r = (short) (r % Q);
-        r = (short) (r + (short) (a * (short) ((short) (b >> 4) & 15)));
-        r = (short) (r % Q);
-        if (r > HALF_Q) {
-            r = (short) (r - Q);
-        } else if (r < NEG_HALF_Q) {
-            r = (short) (r + Q);
-        }
-        r = (short) (r << 4);
-        r = (short) (r % Q);
-        r = (short) (r + (short) (a * (short) (b & 15)));
-        r = (short) (r % Q);
-        if (r < 0) {
-            r = (short) (r + Q);
-        }
-        return r;
+        a = center(a);
+        short r = reduceCentered((short) (a * (short) (b >> 8)));     // b >> 8 <= 13
+        r = reduceCentered((short) (r << 4));
+        r = reduceCentered((short) (r + (short) (a * (short) ((short) (b >> 4) & 15))));
+        r = reduceCentered((short) (r << 4));
+        return reduce((short) (r + (short) (a * (short) (b & 15))));
     }
 
+    /** a + b mod Q for a and b in [0, Q). */
     private static short add(short a, short b) {
-        short r = (short) (a + b);
-        if (r >= Q) {
-            r = (short) (r - Q);
-        }
-        return r;
+        short r = (short) ((short) (a + b) - Q);
+        return (short) (r + (short) (Q & (short) (r >> 15)));
     }
 
+    /** a - b mod Q for a and b in [0, Q). */
     private static short sub(short a, short b) {
         short r = (short) (a - b);
-        if (r < 0) {
-            r = (short) (r + Q);
-        }
-        return r;
+        return (short) (r + (short) (Q & (short) (r >> 15)));
     }
 
-    /** Compress_d of FIPS 203: round(x * 2^d / Q) mod 2^d, by long division. */
+    /**
+     * Compress_d of FIPS 203: round(x * 2^d / Q) mod 2^d, by long division,
+     * for x in [0, Q). The loop runs d times whatever x is.
+     */
     private static short compress(short x, short d) {
         short r = x;
         short res = 0;
         for (short i = 0; i < d; i++) {
             r = (short) (r << 1);
-            res = (short) (res << 1);
-            if (r >= Q) {
-                r = (short) (r - Q);
-                res = (short) (res | 1);
-            }
+            short ge = (short) ~(short) ((short) (r - Q) >> 15);       // all ones if r >= Q
+            r = (short) (r - (short) (Q & ge));
+            res = (short) ((short) (res << 1) | (short) (ge & 1));
         }
-        if (r > HALF_Q) {
-            res = (short) (res + 1);
-        }
+        res = (short) (res + (short) ((short) ((short) (HALF_Q - r) >> 15) & 1));  // r > HALF_Q
         return (short) (res & (short) ((short) (1 << d) - 1));
     }
 
@@ -388,9 +406,9 @@ public final class MlKem1024 {
                 acc = (short) (nx >> (short) (8 - have));
             }
             if (d != 12) {
-                v = decompress(v, d);
-            } else if (v >= Q) {
-                bad = 1;
+                v = decompress(v, d);           // ciphertexts only: public values
+            } else {
+                bad = (short) (bad | (short) ((short) ((short) ((short) (Q - 1) - v) >> 15) & 1));
             }
             f[(short) (p + n)] = v;
         }
@@ -404,6 +422,23 @@ public final class MlKem1024 {
         kc.init(Keccak.RATE_SHA3_256, Keccak.SUFFIX_SHA3);
         kc.absorb(in, off, len);
         kc.squeeze(out, outOff, (short) 32);
+    }
+
+    /**
+     * Clears the work arrays and the Keccak state. After key generation,
+     * encapsulation or decapsulation they hold values derived from the key,
+     * the message or the shared secret. If a call is cut off, for example by
+     * a card tear, they are not cleared here: transient arrays are cleared by
+     * the card when the applet is deselected or the card is reset.
+     */
+    private void wipe() {
+        short[] f = w;
+        short len = keep ? POLY_WORK_KEEP_LEN : POLY_WORK_LEN;
+        for (short i = 0; i < len; i++) {
+            f[i] = 0;
+        }
+        Util.arrayFillNonAtomic(t, (short) 0, BYTE_WORK_LEN, (byte) 0);
+        kc.wipe();
     }
 
     // ---- ML-KEM ----------------------------------------------------------------
@@ -444,6 +479,7 @@ public final class MlKem1024 {
         Util.arrayCopyNonAtomic(ek, ekOff, dk, (short) (dkOff + 1536), EK_LEN);
         hashH(ek, ekOff, EK_LEN, dk, (short) (dkOff + 3104));
         Util.arrayCopyNonAtomic(dz, (short) (dzOff + 32), dk, (short) (dkOff + 3136), (short) 32);
+        wipe();
     }
 
     /**
@@ -513,9 +549,7 @@ public final class MlKem1024 {
         for (short n = 0; n < 256; n++) {
             short bit = (short) ((short) ((short) (m[(short) (mOff + (short) (n >> 3))] & 0xFF)
                     >> (short) (n & 7)) & 1);
-            if (bit != 0) {
-                f[(short) (PC + n)] = add(f[(short) (PC + n)], (short) 1665);
-            }
+            f[(short) (PC + n)] = add(f[(short) (PC + n)], (short) (1665 & (short) -bit));
         }
         diff = (short) (diff | pack(PC, (short) 5, ct, (short) (ctOff + 1408), compare));
         return diff;
@@ -539,6 +573,7 @@ public final class MlKem1024 {
         kc.squeeze(tb, T_K, (short) 64);                // K at T_K, r at T_R
         encrypt(ek, ekOff, m, mOff, ct, ctOff, false);
         Util.arrayCopyNonAtomic(tb, T_K, ss, ssOff, (short) 32);
+        wipe();
     }
 
     /**
@@ -566,10 +601,8 @@ public final class MlKem1024 {
         Util.arrayFillNonAtomic(tb, T_M, (short) 32, (byte) 0);
         for (n = 0; n < 256; n++) {
             short x = sub(f[(short) (PA + n)], f[(short) (PC + n)]);
-            if (compress(x, (short) 1) != 0) {
-                short o = (short) (T_M + (short) (n >> 3));
-                tb[o] = (byte) (tb[o] | (short) (1 << (short) (n & 7)));
-            }
+            short o = (short) (T_M + (short) (n >> 3));
+            tb[o] = (byte) (tb[o] | (short) (compress(x, (short) 1) << (short) (n & 7)));
         }
         // (K', r') = G(m' || H(ek))
         kc.init(Keccak.RATE_SHA3_512, Keccak.SUFFIX_SHA3);
@@ -588,5 +621,6 @@ public final class MlKem1024 {
             ss[(short) (ssOff + n)] = (byte) ((short) (tb[(short) (T_K + n)] & (short) ~mask)
                     | (short) (tb[(short) (T_KBAR + n)] & mask));
         }
+        wipe();
     }
 }

@@ -87,6 +87,13 @@ class Keccak:
             for b in range(8):
                 st[b] ^= self.rc[8 * rnd + b]
 
+    def wipe(self):
+        """Clear state, scratch and counters, as Keccak.wipe does."""
+        for buf in (self.st, self.bc, self.lane):
+            for i in range(len(buf)):
+                buf[i] = 0
+        self.pos = self.rate = self.suffix = self.squeezing = 0
+
     def init(self, rate, suffix):
         for i in range(200):
             self.st[i] = 0
