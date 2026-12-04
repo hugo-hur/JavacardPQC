@@ -111,8 +111,70 @@ The test applet is for testing and measuring only. It reads out private keys
 on request. Never install it on a card that holds anything real. Its commands
 are listed at the top of `TestApplet.java`.
 
-Not here: verification of LMS signatures (it runs off the card), HSS (several
-LMS trees in levels), and other ML-KEM sizes.
+Not here: verification of LMS signatures (it runs off the card), HSS of more
+than one level, and other ML-KEM sizes. PqcToken gives out one-level HSS.
+
+## A generic token and its PKCS#11 module
+
+`token/` makes the library usable by any program through PKCS#11, the
+standard interface for cryptographic tokens. It has two parts:
+
+1. **The PqcToken applet** (`token/applet`), on the card: one key of each kind,
+   made inside the card and never given out.
+   - An HSS signing key (RFC 8554, one level: an LMS tree of height 5 or 10).
+     The card counts its signatures and commits the count before a signature
+     leaves the card.
+   - An ML-KEM-1024 key pair, for decapsulation, with a lifetime limit set at
+     install.
+   - A P-384 key pair, using the card's own elliptic-curve key agreement.
+2. **The PKCS#11 module** (`token/pkcs11`), on the PC: a shared library
+   (`libpqctoken-pkcs11.so`, C++23 with the standard C entry points) that turns
+   PKCS#11 calls into the applet's card commands.
+
+   | PKCS#11 | On the card |
+   |---|---|
+   | `C_GenerateKeyPair` with `CKM_HSS_KEY_PAIR_GEN`, `CKM_ML_KEM_KEY_PAIR_GEN`, `CKM_EC_KEY_PAIR_GEN` (P-384) | key generation |
+   | `C_Sign` with `CKM_HSS` | HSS signature |
+   | `C_DecapsulateKey` with `CKM_ML_KEM` (PKCS#11 3.2) | ML-KEM decapsulation |
+   | `C_DeriveKey` with `CKM_ECDH1_DERIVE` (`CKD_NULL`) | P-384 key agreement |
+   | `C_Login`, `C_FindObjects`, `C_GetAttributeValue` | PIN, keys, public keys |
+
+   Shared secrets come back as session objects (generic secret keys). The
+   module offers the 3.2 function table through `C_GetInterface` and the 2.40
+   one through `C_GetFunctionList`. Public-key operations the host does
+   itself (verification, encapsulation) are not offered.
+
+PKCS#11 runs on the PC, never on the card: the same module serves the real
+card and the simulator, and only the transport differs. Today the module
+reaches only the simulator, chosen by environment variables (see the top of
+`token/pkcs11/module.cpp`); a PC/SC card reader comes when the cards are here.
+
+`token/pkcs11/pqc_pkcs11.h` is the part of the PKCS#11 3.2 interface the
+module uses, written for this project. `token/pkcs11/check_header.py DIR`
+compares it with the official OASIS 3.2 headers in DIR: the order and
+argument counts of all 104 functions and every constant. Checked on
+2026-12-04: no differences; the sizes of all its structures and the offsets
+in the function tables were compared too.
+
+```
+make -C token/pkcs11                  build the module
+sh token/test/run_checks.sh           the module against the applet in jCardSim
+ant tokencap                          the applet as a CAP file
+```
+
+`token/test/check_module.py` loads the module with Python's ctypes, as any
+program would, and checks 62 things: the interfaces, sessions, PIN and its
+blocking, key generation and its refusals, attributes, HSS signatures checked
+with the independent RFC 8554 verifier in `model/run_checks.py`, ML-KEM
+decapsulation against an encapsulation by OpenSSL 3.5, P-384 key agreement
+against OpenSSL, refusal of a point not on the curve, the decapsulation
+limit, and signing until the key is used up. It was seen to fail with the
+module signing one byte short, with the applet ignoring its decapsulation
+limit, and with the module giving out a secret marked sensitive. `ant
+tokencap`: 0 errors, about 3.6 KB of card components on top of the library.
+
+Not shown: anything on a card; that a card refuses a P-384 point not on its
+curve (jCardSim does); any PKCS#11 application other than the test.
 
 ## Layout
 
@@ -126,8 +188,14 @@ test/stubs/                          PC stand-ins for the card's own classes;
                                      never loaded onto a card
 test/applet/                         a test applet: the library behind card commands
 test/sim/                            runs that applet in the jCardSim simulator
-build.xml                            converts the library (ant cap) and the test
-                                     applet (ant testcap) to CAP files
+token/applet/                        the PqcToken applet: HSS, ML-KEM-1024, P-384
+token/pkcs11/                        its PKCS#11 module for the PC, and our
+                                     PKCS#11 3.2 header with its check
+token/sim/                           runs PqcToken in jCardSim for the module
+token/test/                          the module, end to end, against the simulator
+build.xml                            converts the library (ant cap), the test
+                                     applet (ant testcap) and PqcToken (ant tokencap)
+                                     to CAP files
 ```
 
 ## Rules the code follows

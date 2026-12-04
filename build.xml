@@ -5,6 +5,7 @@
 
   Converts the library to a CAP file for a Java Card 3.0.5 card: ant cap
   The same for the test applet, which uses the library:          ant testcap
+  The same for the PqcToken applet (token/applet):                ant tokencap
 
   Needs two downloads that are not part of this repository (see README):
     tools/ant-javacard.jar          github.com/martinpaljak/ant-javacard, v26.11.25
@@ -58,5 +59,22 @@
 
   <target name="clean">
     <delete dir="build"/>
+  </target>
+  <target name="tokencap" depends="cap">
+    <taskdef name="javacard" classname="pro.javacard.ant.JavaCard" classpath="tools/ant-javacard.jar"/>
+    <javacard jckit="${jckit}">
+      <cap targetsdk="3.0.5"
+           package="com.kestosystems.javacard.pqctoken"
+           aid="F0505143544F4B454E"
+           version="0.1"
+           sources="token/applet"
+           classes="build/cap/token-classes"
+           output="build/cap/pqctoken.cap"
+           ints="false"
+           verify="true">
+        <applet class="com.kestosystems.javacard.pqctoken.PqcToken" aid="F0505143544F4B454E01"/>
+        <import exps="build/cap/export" jar="build/cap/javacard-pqc.jar"/>
+      </cap>
+    </javacard>
   </target>
 </project>

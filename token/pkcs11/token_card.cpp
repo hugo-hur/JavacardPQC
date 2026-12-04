@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hugo Hurskainen
+
+#include "token_card.hpp"
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace pqctoken
+{
+    namespace
+    {
+        enum : std::uint8_t
+        {
+            kInsInfo = 0x10,
+            kInsVerifyPin = 0x20,
+            kInsLogout = 0x22,
+            kInsWrite = 0x26,
+            kInsHssGenerateStep = 0x30,
+            kInsHssPublicKey = 0x32,
+            kInsHssSign = 0x34,
+            kInsMlKemGenerate = 0x40,
+            kInsMlKemPublicKey = 0x42,
+            kInsMlKemDecapsulate = 0x44,
+            kInsEcGenerate = 0x50,
+            kInsEcPublicKey = 0x52,
+            kInsEcdh = 0x54,
+            kInsRead = 0xB0,
+        };
+        constexpr std::size_t kPiece = 200;
+
+        std::string Hex(std::span<const std::uint8_t> b)
+        {
+            static const char digits[] = "0123456789abcdef";
+            std::string s;
+            s.reserve(2 * b.size());
+            for (const std::uint8_t x : b)
+            {
+                s.push_back(digits[x >> 4]);
+                s.push_back(digits[x & 15]);
+            }
+            return s;
+        }
+
+        std::uint16_t U16(std::span<const std::uint8_t> b, std::size_t at)
+        {
+            return static_cast<std::uint16_t>((b[at] << 8) | b[at + 1]);
+        }
+    } // namespace
+
+    CardRefused::CardRefused(std::uint16_t sw)
+        : std::runtime_error([sw]
+                             {
+                                 char text[40];
+                                 std::snprintf(text, sizeof text, "card refused: status %04X", sw);
+                                 return std::string(text);
+                             }()),
+          sw_(sw)
+    {
+    }
+
+    // ── the simulator in a child process ─────────────────────────────────────────
+
+    SimTransport::SimTransport(const std::string &java, const std::string &classpath,
+                               std::span<const std::uint8_t> install_data)
+    {
+        // One socket pair for both directions; MSG_NOSIGNAL keeps a dead
+        // simulator from raising SIGPIPE in the application that loaded us.
+        int sv[2];
+        if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+            throw TransportError("simulator: socketpair failed");
+        pid_ = ::fork();
+        if (pid_ < 0)
+        {
+            ::close(sv[0]);
+            ::close(sv[1]);
+            throw TransportError("simulator: fork failed");
+        }
+        if (pid_ == 0)
+        {
+            ::dup2(sv[1], 0);
+            ::dup2(sv[1], 1);
+            ::execlp(java.c_str(), java.c_str(), "-XX:TieredStopAtLevel=1", "-cp", classpath.c_str(), "TokenSimHost",
+                     static_cast<char *>(nullptr));
+            ::_exit(127);
+        }
+        ::close(sv[1]);
+        fd_ = sv[0];
+        const std::string answer = Line("install " + Hex(install_data));
+        if (answer != "ok")
+            throw TransportError("simulator: install refused (" + answer + ")");
+    }
+
+    SimTransport::~SimTransport()
+    {
+        if (fd_ >= 0)
+            ::close(fd_); // the host ends at the end of its input
+        if (pid_ > 0)
+            while (::waitpid(pid_, nullptr, 0) < 0 && errno == EINTR)
+            {
+            }
+    }
+
+    std::string SimTransport::Line(const std::string &out)
+    {
+        const std::string line = out + "\n";
+        for (std::size_t done = 0; done < line.size();)
+        {
+            const ssize_t n = ::send(fd_, line.data() + done, line.size() - done, MSG_NOSIGNAL);
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                throw TransportError("simulator: it is not running");
+            done += static_cast<std::size_t>(n);
+        }
+        for (;;)
+        {
+            const std::size_t nl = pending_.find('\n');
+            if (nl != std::string::npos)
+            {
+                std::string in = pending_.substr(0, nl);
+                pending_.erase(0, nl + 1);
+                return in;
+            }
+            char buf[4096];
+            const ssize_t n = ::recv(fd_, buf, sizeof buf, 0);
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                throw TransportError("simulator: it stopped");
+            pending_.append(buf, static_cast<std::size_t>(n));
+        }
+    }
+
+    Bytes SimTransport::Transmit(std::span<const std::uint8_t> apdu)
+    {
+        const std::string answer = Line(Hex(apdu));
+        if (answer.rfind("error", 0) == 0 || answer.size() % 2 != 0 || answer.size() < 4)
+            throw TransportError("simulator: " + answer);
+        Bytes out(answer.size() / 2);
+        for (std::size_t i = 0; i < out.size(); ++i)
+            out[i] = static_cast<std::uint8_t>(std::stoul(answer.substr(2 * i, 2), nullptr, 16));
+        return out;
+    }
+
+    // ── the token's commands ─────────────────────────────────────────────────────
+
+    std::size_t HssSignatureSize(const TokenInfo &info)
+    {
+        // u32(Nspk = 0) || u32(q) || u32(LM-OTS type) || C || y[p] || u32(LMS type) || path[h]
+        const std::size_t p = info.winternitz == 8 ? 34 : 67;
+        return 4 + 4 + 4 + 32 * (p + 1) + 4 + 32 * static_cast<std::size_t>(info.lms_height);
+    }
+
+    TokenCard::TokenCard(std::unique_ptr<Transport> transport) : transport_(std::move(transport))
+    {
+        if (!transport_)
+            throw TransportError("a token needs a transport");
+    }
+
+    Bytes TokenCard::Command(std::uint8_t ins, std::uint16_t p1p2, std::span<const std::uint8_t> data,
+                             bool want_answer)
+    {
+        if (data.size() > 255)
+            throw std::logic_error("command data longer than one short APDU");
+        Bytes apdu{0x80, ins, static_cast<std::uint8_t>(p1p2 >> 8), static_cast<std::uint8_t>(p1p2 & 0xff)};
+        if (!data.empty())
+        {
+            apdu.push_back(static_cast<std::uint8_t>(data.size()));
+            apdu.insert(apdu.end(), data.begin(), data.end());
+        }
+        if (want_answer)
+            apdu.push_back(0); // Le: up to 256 bytes
+        Bytes answer = transport_->Transmit(apdu);
+        if (answer.size() < 2)
+            throw TransportError("card: answer without a status word");
+        const std::uint16_t sw = U16(answer, answer.size() - 2);
+        answer.resize(answer.size() - 2);
+        if (sw != 0x9000)
+            throw CardRefused(sw);
+        return answer;
+    }
+
+    Bytes TokenCard::ReadOutput(std::span<const std::uint8_t> length_answer)
+    {
+        if (length_answer.size() != 2)
+            throw TransportError("card: malformed length");
+        const std::size_t total = U16(length_answer, 0);
+        Bytes out;
+        out.reserve(total);
+        while (out.size() < total)
+        {
+            const Bytes part = Command(kInsRead, static_cast<std::uint16_t>(out.size()), {}, true);
+            if (part.empty() || part.size() > total - out.size())
+                throw TransportError("card: malformed output");
+            out.insert(out.end(), part.begin(), part.end());
+        }
+        return out;
+    }
+
+    void TokenCard::WriteInput(std::span<const std::uint8_t> bytes)
+    {
+        if (bytes.size() > kMaxMessage)
+            throw std::length_error("more input than the card's buffer holds");
+        // Offset 0 starts the buffer again, so an empty input is one empty piece.
+        std::size_t off = 0;
+        do
+        {
+            const std::size_t n = std::min(kPiece, bytes.size() - off);
+            Command(kInsWrite, static_cast<std::uint16_t>(off), bytes.subspan(off, n), false);
+            off += n;
+        } while (off < bytes.size());
+    }
+
+    TokenInfo TokenCard::Info()
+    {
+        const Bytes a = Command(kInsInfo, 0, {}, true);
+        if (a.size() != 11 || a[0] != 1)
+            throw TransportError("card: not a PqcToken of version 1");
+        TokenInfo i;
+        i.has_hss = a[1] & 1;
+        i.has_mlkem = a[1] & 2;
+        i.has_ec = a[1] & 4;
+        i.pin_verified = a[1] & 8;
+        i.pin_tries = a[2];
+        i.lms_height = a[3];
+        i.winternitz = a[4];
+        i.next_signature = U16(a, 5);
+        i.signatures = U16(a, 7);
+        i.decapsulations_left = U16(a, 9);
+        return i;
+    }
+
+    void TokenCard::VerifyPin(std::span<const std::uint8_t> pin)
+    {
+        if (pin.size() > 255)
+            throw CardRefused(0x63C0);
+        Command(kInsVerifyPin, 0, pin, false);
+    }
+
+    void TokenCard::Logout() { Command(kInsLogout, 0, {}, false); }
+
+    void TokenCard::GenerateHss()
+    {
+        for (;;)
+        {
+            const Bytes a = Command(kInsHssGenerateStep, 0, {}, true);
+            if (a.size() != 4 || U16(a, 2) == 0 || U16(a, 0) > U16(a, 2))
+                throw TransportError("card: malformed key generation answer");
+            if (U16(a, 0) == U16(a, 2))
+                return;
+        }
+    }
+
+    Bytes TokenCard::HssPublicKey()
+    {
+        Bytes a = Command(kInsHssPublicKey, 0, {}, true);
+        if (a.size() != kHssPublicKeySize)
+            throw TransportError("card: malformed HSS public key");
+        return a;
+    }
+
+    Bytes TokenCard::HssSign(std::span<const std::uint8_t> message)
+    {
+        WriteInput(message);
+        return ReadOutput(Command(kInsHssSign, 0, {}, true));
+    }
+
+    void TokenCard::GenerateMlKem() { Command(kInsMlKemGenerate, 0, {}, false); }
+
+    Bytes TokenCard::MlKemPublicKey()
+    {
+        Bytes a = ReadOutput(Command(kInsMlKemPublicKey, 0, {}, true));
+        if (a.size() != kMlKemPublicKeySize)
+            throw TransportError("card: malformed ML-KEM public key");
+        return a;
+    }
+
+    Bytes TokenCard::MlKemDecapsulate(std::span<const std::uint8_t> ciphertext)
+    {
+        WriteInput(ciphertext);
+        Bytes a = Command(kInsMlKemDecapsulate, 0, {}, true);
+        if (a.size() != kMlKemSecretSize)
+            throw TransportError("card: malformed ML-KEM secret");
+        return a;
+    }
+
+    void TokenCard::GenerateEc() { Command(kInsEcGenerate, 0, {}, false); }
+
+    Bytes TokenCard::EcPublicKey()
+    {
+        Bytes a = Command(kInsEcPublicKey, 0, {}, true);
+        if (a.size() != kEcPointSize || a[0] != 0x04)
+            throw TransportError("card: malformed P-384 public key");
+        return a;
+    }
+
+    Bytes TokenCard::EcAgree(std::span<const std::uint8_t> point)
+    {
+        Bytes a = Command(kInsEcdh, 0, point, true);
+        if (a.size() != kEcSecretSize)
+            throw TransportError("card: malformed P-384 secret");
+        return a;
+    }
+
+} // namespace pqctoken
