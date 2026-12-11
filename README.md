@@ -7,9 +7,9 @@ knows about any particular applet or product.
 
 **The Java code compiles, computes the same values as the checked models on a
 PC and inside the jCardSim card simulator, and converts to a CAP file for a
-Java Card 3.0.5 card with the optional 32-bit `int` type. Keccak and
-ML-KEM-1024 have run on one card, an NXP J3R180, with the same results as the
-models; see "On a card" below. LMS and PqcToken have not run on a card.**
+Java Card 3.0.5 card with the optional 32-bit `int` type. Keccak,
+ML-KEM-1024 and LMS have run on one card, an NXP J3R180, with the same results
+as the models; see "On a card" below. PqcToken has not run on a card.**
 
 **The library needs 32-bit integers.** A card without `int` support refuses to
 load it. An earlier version used only `byte` and `short`; on the J3R180 it
@@ -23,7 +23,7 @@ references (table below). The Java files are line-by-line counterparts of the
 models, with one exception: Keccak's permutation is written out round by round
 on `int` variables by `gen/make_keccak_permute.py` and is checked through its
 output. `test/run_jvm_checks.sh` runs the Java on a PC and compares:
-802 checks over 60 hash cases, 3 ML-KEM key pairs with four sizes of
+874 checks over 60 hash cases, 3 ML-KEM key pairs with five sizes of
 work array, and LMS keys with their signatures (the RFC 8554 key of height 10
 with `--slow`). The ML-KEM arithmetic modulo Q is checked for every input it
 can get (every pair for multiplication), and `test/check_branch_free.py`
@@ -57,29 +57,54 @@ Every key, shared secret and ciphertext the card gave was compared with the
 Python model, and a damaged ciphertext gave the model's rejection secret.
 Times are per card command as the PC saw them, one run each:
 
-| | earlier byte/short version | `int` Keccak only | `int` library, keeping 0 | keeping 2 |
-|---|---|---|---|---|
-| One Keccak permutation | 3.1-3.4 s | 0.24 s | 0.24 s | |
-| ML-KEM key generation | 299 s | 59 s | 37.6 s | 37.7 s |
-| ML-KEM encapsulation | 347 s | 89 s | 45.6 s | 39.3 s |
-| ML-KEM decapsulation | 355 s | 98 s | 45.7 s | 39.4 s |
-| the same, damaged ciphertext | 355 s | 98 s | 45.6 s | 39.4 s |
-| ML-KEM key check | 0.4 s | 0.4 s | 0.4 s | |
+| | earlier byte/short version | `int` Keccak only | `int` library, keeping 0 | keeping 2, as shorts | keeping 4, packed |
+|---|---|---|---|---|---|
+| One Keccak permutation | 3.1-3.4 s | 0.24 s | 0.24 s | | |
+| ML-KEM key generation | 299 s | 59 s | 37.6 s | 37.7 s | 37.5 s |
+| ML-KEM encapsulation | 347 s | 89 s | 45.6 s | 39.3 s | 35.4 s |
+| ML-KEM decapsulation | 355 s | 98 s | 45.7 s | 39.4 s | 35.5 s |
+| the same, damaged ciphertext | 355 s | 98 s | 45.6 s | 39.4 s | 35.5 s |
+| ML-KEM key check | 0.4 s | 0.4 s | 0.4 s | | 0.4 s |
 
 "Keeping" is how many polynomials of the encryption vector the ML-KEM work
-array has room for (see below). The byte-wise Keccak of the earlier version
+array has room for (see below). "As shorts" was the way of commit `12db797`,
+512 bytes a polynomial; now they are kept packed, 384 bytes each. The byte-wise Keccak of the earlier version
 was most of its time: a key generation does 69 permutations, an encapsulation
 or decapsulation 86.
 
-**Memory.** The J3R180 has about 3.6 KB of transient memory for applets.
-With the test applet installed keeping no polynomials (Keccak 252 bytes, LMS
-121, ML-KEM 256 + 64 + 1536) it reported 1392 bytes free cleared on deselect
-and 1405 cleared on reset; keeping two (1024 bytes more) left 384 and 50.
-Keeping three or four did not install (status 6F00), whether the work array
-was to be cleared on deselect or on reset. An applet with less other
-transient memory than the test applet might keep three.
+**Memory.** The J3R180 has about 3.6 KB of transient memory for applets,
+one pool for memory cleared on deselect and on reset. Measured with the test
+applet's free-memory command:
 
-Not measured: LMS on a card, and how the remaining time divides between
+- At `12db797` (Keccak 252 bytes, LMS 121, ML-KEM 256 + 1536 + a 64-byte
+  input copy), keeping none left 1392 bytes free cleared on deselect and 1405
+  cleared on reset; keeping two as shorts (1024 bytes more) left 384 and 50.
+  Three or four did not install (status 6F00), cleared on deselect or on reset.
+- Now (Keccak 204 bytes, no input copy, the four polynomials packed in 1536
+  bytes) the test applet installed without LMS keeps all four and leaves 336
+  bytes free cleared on deselect and 338 on reset. With LMS as well it did not
+  install (6F00), though LMS's work array is only 121 bytes. Its two SHA-256
+  objects seem to take transient memory of their own: with LMS installed and
+  no ML-KEM polynomials kept, only 98 bytes cleared on reset were free.
+
+**LMS** (height 5, W4, the test applet keeping no ML-KEM polynomials), one
+run of the key and three signatures:
+
+| | Time |
+|---|---|
+| One key step (`generatePair`, two leaves, about 2149 SHA-256 calls) | 5.84 s, so about 2.7 ms per call |
+| The whole key of height 5 (16 steps) | 93 s |
+| `finishTree` | 0.18 s |
+| A signature (2348 bytes) | 4.74-4.81 s |
+
+The public key equalled the model's, and every signature passed the separate
+RFC 8554 verifier in `model/run_checks.py`. Nearly all the time is the card's
+SHA-256 calls, so LMS keeps its `short` arithmetic: `int` would not make the
+hashing faster. Not measured: height 10 and W8; at 2.7 ms a call a height-10
+W4 key would take about 50 minutes, and with W8 a key step about 47 s and a
+signature about 35 s.
+
+Not measured: how the remaining ML-KEM time divides between
 arithmetic, Keccak and writes to persistent memory (the key and ciphertext
 buffers of the test applet are persistent and are written byte by byte).
 
@@ -294,23 +319,25 @@ build.xml                            converts the library (ant cap), the test
   finer was measured.
 - The caller supplies the random bytes, so the functions are the "internal"
   ones of FIPS 203.
-- Working memory is at least three polynomials (768 shorts, `POLY_WORK_LEN`)
-  and 256 bytes, plus 252 bytes for Keccak. At that size the secret vector of
-  an encryption, four polynomials, is built again for each of its five uses.
-- Each 256 shorts more of the short work array keep one of those four
-  polynomials, built once per call; 1792 shorts (`POLY_WORK_KEEP_LEN`) keep
-  all four. The results are the same bytes. Counted in the model, per call:
+- Working memory is three polynomials (768 shorts, `POLY_WORK_LEN`) and at
+  least 256 bytes (`BYTE_WORK_LEN`), plus 204 bytes for Keccak. At that size
+  the secret vector of an encryption, four polynomials, is built again for
+  each of its five uses.
+- Each 384 bytes more of the byte work array keep one of those four
+  polynomials, packed at 12 bits a value: built once per call, then unpacked
+  for each use. 1792 bytes (`BYTE_WORK_KEEP_LEN`) keep all four. The results
+  are the same bytes. Counted in the model, per call:
 
   | Polynomials kept | 0 | 1 | 2 | 3 | 4 |
   |---|---|---|---|---|---|
-  | Work array, shorts | 768 | 1024 | 1280 | 1536 | 1792 |
+  | Byte work array | 256 | 640 | 1024 | 1408 | 1792 |
   | Encapsulation: multiplications | 36480 | 32896 | 29312 | 25728 | 22144 |
   | Encapsulation: Keccak permutations | 86 | 82 | 78 | 74 | 70 |
   | Decapsulation: multiplications | 43776 | 40192 | 36608 | 33024 | 29440 |
   | Decapsulation: Keccak permutations | 86 | 82 | 78 | 74 | 70 |
 
   Key generation is the same at every size. On the J3R180 the test applet
-  could keep two (see "On a card").
+  keeps all four when installed without LMS (see "On a card").
 - The work arrays and the Keccak state are cleared at the end of each call,
   but a call cut off by a card tear leaves them as they were. They hold secret
   values (the shared secret, the encryption randomness, the kept polynomials),
@@ -319,12 +346,14 @@ build.xml                            converts the library (ant cap), the test
 
 ## Open
 
-- On a card, still to measure: time per LMS pair and per signature, and
-  PqcToken.
-- ML-KEM on the J3R180 still takes about 39 s per decapsulation. Ideas not
-  tried: `mul` written into the NTT loops; packing into RAM and copying out
-  once; keeping the encryption vector packed (12 bits a value) so that all
-  four polynomials fit.
+- On a card, still to measure: LMS of height 10 and with W8, and PqcToken.
+- LMS signing could avoid recomputing the neighbouring leaf, about two thirds
+  of its hash calls, by storing the leaves (32 KB more for height 10).
+- ML-KEM on the J3R180 still takes about 35 s per decapsulation. Ideas not
+  tried: `mul` written into the NTT loops; packing keys and ciphertexts into
+  RAM and copying them out once.
+- Whether LMS and ML-KEM keeping all four fit in one applet on the J3R180
+  (they did not in the test applet).
 - A registered package AID in place of the placeholder.
 - How an applet takes the library in: as a library package of its own on the
   card, or compiled into the applet's package. The J3R180 loads and links the

@@ -19,11 +19,11 @@ CT_LEN = 1568
 SS_LEN = 32
 # polynomial slots in the work array of shorts
 PA, PB, PC = 0, 256, 512
-PY = 768                    # four more, only in a work array of POLY_WORK_KEEP_LEN
 POLY_WORK_LEN = 768
-POLY_WORK_KEEP_LEN = 1792
-# layout of the 256-byte scratch array
-T_K, T_R, T_M, T_KBAR, T_BUF = 0, 32, 64, 96, 128
+BYTE_WORK_LEN = 256
+BYTE_WORK_KEEP_LEN = 1792   # 256 + four kept polynomials of 384 bytes
+# layout of the byte work array: 256 bytes, then the kept polynomials, 384 bytes each
+T_K, T_R, T_M, T_KBAR, T_BUF, T_Y = 0, 32, 64, 96, 128, 256
 
 
 def s(x):
@@ -81,10 +81,10 @@ def decompress(y, d):
 class MlKem1024:
     def __init__(self, keccak, w, t):
         self.kc = keccak
-        self.w = w          # 768 shorts: three polynomials; each 256 more keep one, up to 1792
-        assert len(w) >= POLY_WORK_LEN
-        self.kept = min(K, (len(w) - POLY_WORK_LEN) >> 8)   # polynomials of the encryption vector kept
-        self.t = t          # 256 bytes
+        self.w = w          # 768 shorts: three polynomials
+        assert len(w) >= POLY_WORK_LEN and len(t) >= BYTE_WORK_LEN
+        self.t = t          # 256 bytes; each 384 more keep one polynomial of the encryption vector
+        self.kept = min(K, (len(t) - BYTE_WORK_LEN) // 384)
         self.zetas = [0] * 128
         self.gammas = [0] * 128
         cur = 1
@@ -260,9 +260,9 @@ class MlKem1024:
     # ---- ML-KEM ------------------------------------------------------------
     def wipe(self):
         """Clear the work arrays and the Keccak state, as the card code does after each call."""
-        for i in range(POLY_WORK_LEN + 256 * self.kept):
+        for i in range(POLY_WORK_LEN):
             self.w[i] = 0
-        for i in range(len(self.t)):
+        for i in range(T_Y + 384 * self.kept):
             self.t[i] = 0
         self.kc.wipe()
 
@@ -302,10 +302,11 @@ class MlKem1024:
         return bad == 0
 
     def vector(self, j):
-        """Where polynomial j of the encryption vector is, in the NTT domain.
-        Kept from the start of encrypt, or else built now in PB."""
+        """Polynomial j of the encryption vector, in the NTT domain, in PB:
+        unpacked from where encrypt kept it, or else built now."""
         if j < self.kept:
-            return PY + 256 * j
+            self.unpack(PB, 12, self.t, T_Y + 384 * j)
+            return PB
         self.cbd2(PB, self.t, T_R, j)
         self.ntt(PB)
         return PB
@@ -315,8 +316,9 @@ class MlKem1024:
         t, w = self.t, self.w
         diff = 0
         for j in range(self.kept):
-            self.cbd2(PY + 256 * j, t, T_R, j)
-            self.ntt(PY + 256 * j)
+            self.cbd2(PB, t, T_R, j)
+            self.ntt(PB)
+            self.pack(PB, 12, t, T_Y + 384 * j, False)
         for i in range(K):
             self.zero(PC)
             for j in range(K):

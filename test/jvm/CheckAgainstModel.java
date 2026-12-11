@@ -162,15 +162,19 @@ public final class CheckAgainstModel {
         }
     }
 
-    /** After a call, the work memory that call used must be all zero. */
-    private static void cleared(String what, short[] poly, byte[] bytes, byte[] kw) {
-        int used = Math.min(poly.length, MlKem1024.POLY_WORK_KEEP_LEN) / 256 * 256;
+    /**
+     * After a call, the work memory that call used must be all zero, and the
+     * part of the byte work array beyond what can be used must be untouched.
+     */
+    private static void cleared(String what, short[] poly, byte[] bytes, byte[] bytes0, byte[] kw) {
+        int kept = Math.min(4, (bytes.length - MlKem1024.BYTE_WORK_LEN) / 384);
+        int used = MlKem1024.BYTE_WORK_LEN + 384 * kept;
         boolean zero = true;
-        for (int i = 0; i < used; i++) {
+        for (int i = 0; i < MlKem1024.POLY_WORK_LEN; i++) {
             zero &= poly[i] == 0;
         }
-        for (byte b : bytes) {
-            zero &= b == 0;
+        for (int i = 0; i < bytes.length; i++) {
+            zero &= bytes[i] == (i < used ? 0 : bytes0[i]);
         }
         for (byte b : kw) {
             zero &= b == 0;
@@ -178,8 +182,8 @@ public final class CheckAgainstModel {
         yes(what + ": work memory cleared", zero);
     }
 
-    private static void mlkem(String[] f, int line, short polyLen, Random rnd) {
-        String what = "ml-kem line " + line + ", " + polyLen + " shorts";
+    private static void mlkem(String[] f, int line, short byteLen, Random rnd) {
+        String what = "ml-kem line " + line + ", " + byteLen + " work bytes";
         byte[] dz = hex(f[1]);
         byte[] m = hex(f[2]);
         byte[] ekWant = hex(f[3]);
@@ -189,12 +193,13 @@ public final class CheckAgainstModel {
         byte[] bad = hex(f[7]);
         byte[] badSs = hex(f[8]);
         // Work arrays start full of rubbish: nothing left in them may matter.
-        short[] poly = new short[polyLen];
+        short[] poly = new short[MlKem1024.POLY_WORK_LEN];
         for (int i = 0; i < poly.length; i++) {
             poly[i] = (short) rnd.nextInt(3329);
         }
-        byte[] bytes = new byte[MlKem1024.BYTE_WORK_LEN];
+        byte[] bytes = new byte[byteLen];
         rnd.nextBytes(bytes);
+        byte[] bytes0 = bytes.clone();
         byte[] kw = new byte[Keccak.WORK_LEN];
         MlKem1024 kem = new MlKem1024(new Keccak(kw), poly, bytes);
 
@@ -203,7 +208,7 @@ public final class CheckAgainstModel {
         byte[] ek0 = ek.clone();
         byte[] dk0 = dk.clone();
         kem.keyGen(dz, (short) 0, ek, (short) PAD, dk, (short) PAD);
-        cleared(what + ": keyGen", poly, bytes, kw);
+        cleared(what + ": keyGen", poly, bytes, bytes0, kw);
         same(what + ": encapsulation key", ekWant, ek, PAD);
         same(what + ": decapsulation key", dkWant, dk, PAD);
         untouched(what + ": ek", ek, ek0, MlKem1024.EK_LEN);
@@ -219,7 +224,7 @@ public final class CheckAgainstModel {
         byte[] ct0 = ct.clone();
         byte[] ss0 = ss.clone();
         kem.encaps(ek, (short) PAD, m, (short) 0, ct, (short) PAD, ss, (short) PAD);
-        cleared(what + ": encaps", poly, bytes, kw);
+        cleared(what + ": encaps", poly, bytes, bytes0, kw);
         same(what + ": ciphertext", ctWant, ct, PAD);
         same(what + ": secret from encaps", ssWant, ss, PAD);
         untouched(what + ": ct", ct, ct0, MlKem1024.CT_LEN);
@@ -228,12 +233,12 @@ public final class CheckAgainstModel {
         byte[] out = padded(MlKem1024.SS_LEN, rnd);
         byte[] out0 = out.clone();
         kem.decaps(dk, (short) PAD, ct, (short) PAD, out, (short) PAD);
-        cleared(what + ": decaps", poly, bytes, kw);
+        cleared(what + ": decaps", poly, bytes, bytes0, kw);
         same(what + ": secret from decaps", ssWant, out, PAD);
         untouched(what + ": decaps out", out, out0, MlKem1024.SS_LEN);
         same(what + ": decaps changed the ciphertext", ctWant, ct, PAD);
         kem.decaps(dk, (short) PAD, bad, (short) 0, out, (short) PAD);
-        cleared(what + ": decaps of a damaged ciphertext", poly, bytes, kw);
+        cleared(what + ": decaps of a damaged ciphertext", poly, bytes, bytes0, kw);
         same(what + ": secret for a damaged ciphertext", badSs, out, PAD);
         same(what + ": decaps changed the key", dkWant, dk, PAD);
     }
@@ -314,10 +319,11 @@ public final class CheckAgainstModel {
                         kinds[0]++;
                         break;
                     case "mlkem":
-                        mlkem(f, line, MlKem1024.POLY_WORK_LEN, rnd);
-                        mlkem(f, line, MlKem1024.POLY_WORK_KEEP_LEN, rnd);
-                        mlkem(f, line, (short) (MlKem1024.POLY_WORK_LEN + 512), rnd);
-                        mlkem(f, line, (short) (MlKem1024.POLY_WORK_LEN + 767), rnd);
+                        mlkem(f, line, MlKem1024.BYTE_WORK_LEN, rnd);
+                        mlkem(f, line, MlKem1024.BYTE_WORK_KEEP_LEN, rnd);
+                        mlkem(f, line, (short) (MlKem1024.BYTE_WORK_LEN + 768), rnd);
+                        mlkem(f, line, (short) (MlKem1024.BYTE_WORK_LEN + 1151), rnd);
+                        mlkem(f, line, (short) (MlKem1024.BYTE_WORK_KEEP_LEN + 100), rnd);
                         kinds[1]++;
                         break;
                     case "lmskey":
@@ -335,7 +341,7 @@ public final class CheckAgainstModel {
             }
         }
         System.out.println("keccak: " + kinds[0] + " cases, each whole and in pieces");
-        System.out.println("ml-kem: " + kinds[1] + " key pairs, each with four sizes of work array (keeping 0, 4, 2 and 2)");
+        System.out.println("ml-kem: " + kinds[1] + " key pairs, each with five sizes of work array (keeping 0, 4, 2, 2 and 4)");
         System.out.println("lms: " + kinds[2] + " keys, " + kinds[3] + " signatures");
         System.out.println(checks + " checks, " + failures + " failed");
         if (failures != 0 || checks == 0) {

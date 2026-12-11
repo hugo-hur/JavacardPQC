@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from keccak import Keccak
 from lms import D_INTR, D_LEAF, D_MESG, D_PBLC, Lms, WORK_LEN
 import mlkem
-from mlkem import (POLY_WORK_KEEP_LEN, POLY_WORK_LEN, Q, MlKem1024, add, compress,
+from mlkem import (BYTE_WORK_KEEP_LEN, BYTE_WORK_LEN, POLY_WORK_LEN, Q, MlKem1024, add, compress,
                    decompress, mul, sub)
 
 
@@ -69,13 +69,13 @@ def check_mlkem_arithmetic():
           " agree with plain arithmetic")
 
 
-def check_mlkem_openssl(poly_work_len, trials=2):
-    name = "keeping the vector" if poly_work_len >= POLY_WORK_KEEP_LEN else "small memory"
+def check_mlkem_openssl(byte_work_len, trials=2):
+    name = "keeping the vector" if byte_work_len >= BYTE_WORK_KEEP_LEN else "small memory"
     if shutil.which("openssl") is None:
         print(f"ml-kem, {name}: SKIPPED, no openssl")
         return
-    kem = MlKem1024(Keccak(), [0] * poly_work_len, bytearray(256))
-    assert kem.kept == (4 if poly_work_len >= POLY_WORK_KEEP_LEN else 0)
+    kem = MlKem1024(Keccak(), [0] * POLY_WORK_LEN, bytearray(byte_work_len))
+    assert kem.kept == (4 if byte_work_len >= BYTE_WORK_KEEP_LEN else 0)
     tmp = tempfile.mkdtemp()
 
     def run(*args):
@@ -126,12 +126,13 @@ def check_mlkem_openssl(poly_work_len, trials=2):
 def check_mlkem_modes():
     """All sizes of work array give the same bytes; and what the larger ones save."""
     # Work arrays full of rubbish, to show that nothing left in them is used.
-    kems = {n: MlKem1024(Keccak(), [random.randrange(Q) for _ in range(POLY_WORK_LEN + 256 * n)], bytearray(256))
+    kems = {n: MlKem1024(Keccak(), [random.randrange(Q) for _ in range(POLY_WORK_LEN)],
+                         bytearray(os.urandom(BYTE_WORK_LEN + 384 * n)))
             for n in range(5)}
     assert all(kem.kept == n for n, kem in kems.items())
-    # One short less than the next step keeps no more; more than 1792 keeps four.
-    assert MlKem1024(Keccak(), [0] * (POLY_WORK_LEN + 511), bytearray(256)).kept == 1
-    assert MlKem1024(Keccak(), [0] * (POLY_WORK_KEEP_LEN + 300), bytearray(256)).kept == 4
+    # One byte less than the next step keeps no more; more than 1792 keeps four.
+    assert MlKem1024(Keccak(), [0] * POLY_WORK_LEN, bytearray(BYTE_WORK_LEN + 767)).kept == 1
+    assert MlKem1024(Keccak(), [0] * POLY_WORK_LEN, bytearray(BYTE_WORK_KEEP_LEN + 300)).kept == 4
     count = {"mul": 0, "permute": 0}
     plain_mul, plain_permute = mlkem.mul, Keccak.permute
 
@@ -276,8 +277,8 @@ def check_lms_rfc8554():
 if __name__ == "__main__":
     check_keccak()
     check_mlkem_arithmetic()
-    check_mlkem_openssl(POLY_WORK_LEN)
-    check_mlkem_openssl(POLY_WORK_KEEP_LEN)
+    check_mlkem_openssl(BYTE_WORK_LEN)
+    check_mlkem_openssl(BYTE_WORK_KEEP_LEN)
     check_mlkem_modes()
     check_lms()
     if "--slow" in sys.argv:

@@ -29,13 +29,14 @@
  * ciphertext buffers in their packed form, or are computed again when needed.
  * That costs time.
  *
- * Each 256 shorts of work array beyond POLY_WORK_LEN keep one more of the four
- * polynomials of the vector of an encryption, built once instead of again for
- * each of its five uses; POLY_WORK_KEEP_LEN (1792 shorts, 2048 bytes more)
- * keeps all four. Counted in the model, keeping all four makes an
- * encapsulation do 39% fewer multiplications and 19% fewer Keccak
- * permutations, and a decapsulation 33% and 19% fewer; keeping some saves in
- * proportion. The results are the same bytes.
+ * Each 384 bytes of byte work array beyond BYTE_WORK_LEN keep one of the four
+ * polynomials of the vector of an encryption, packed at 12 bits a value: built
+ * once per call and unpacked for each of its five uses, instead of being built
+ * again each time. BYTE_WORK_KEEP_LEN (1792 bytes) keeps all four. Counted in
+ * the model, keeping all four makes an encapsulation do 39% fewer
+ * multiplications and 19% fewer Keccak permutations, and a decapsulation 33%
+ * and 19% fewer; keeping some saves in proportion. The results are the same
+ * bytes.
  */
 package com.kestosystems.javacard.pqc;
 
@@ -52,15 +53,15 @@ public final class MlKem1024 {
 
     /** Smallest length of the short work array the caller hands in. It should be transient. */
     public static final short POLY_WORK_LEN = 768;
-    /**
-     * A short work array of this length keeps all four polynomials of the
-     * vector of an encryption instead of building them again for every use:
-     * faster, for 1024 more shorts. Each 256 shorts beyond POLY_WORK_LEN keep
-     * one of them.
-     */
-    public static final short POLY_WORK_KEEP_LEN = 1792;
-    /** Length of the byte work array the caller hands in. It should be transient. */
+    /** Smallest length of the byte work array the caller hands in. It should be transient. */
     public static final short BYTE_WORK_LEN = 256;
+    /**
+     * A byte work array of this length keeps all four polynomials of the
+     * vector of an encryption, packed, instead of building them again for
+     * every use: faster, for 1536 more bytes. Each 384 bytes beyond
+     * BYTE_WORK_LEN keep one of them.
+     */
+    public static final short BYTE_WORK_KEEP_LEN = 1792;
 
     private static final short Q = 3329;
     private static final short HALF_Q = 1664;
@@ -70,8 +71,6 @@ public final class MlKem1024 {
     private static final short PA = 0;
     private static final short PB = 256;
     private static final short PC = 512;
-    // Up to four more, for the vector of an encryption, as the work array has room.
-    private static final short PY = 768;
 
     // Layout of the byte work array.
     private static final short T_K = 0;         // shared secret candidate, or rho
@@ -79,6 +78,7 @@ public final class MlKem1024 {
     private static final short T_M = 64;        // decrypted message, or H(ek)
     private static final short T_KBAR = 96;     // secret given out for a bad ciphertext
     private static final short T_BUF = 128;     // 128 bytes of hash output
+    private static final short T_Y = 256;       // the kept polynomials, 384 bytes each
 
     private final Keccak kc;
     private final short[] w;
@@ -92,16 +92,21 @@ public final class MlKem1024 {
      * Call at installation only: this allocates two tables of 128 shorts.
      *
      * @param keccak   used by this object while one of its methods runs
-     * @param polyWork POLY_WORK_LEN shorts, or up to POLY_WORK_KEEP_LEN to trade
-     *                 memory for speed: each 256 shorts more keep one polynomial.
-     * @param byteWork BYTE_WORK_LEN bytes
+     * @param polyWork POLY_WORK_LEN shorts; more are not used
+     * @param byteWork BYTE_WORK_LEN bytes, or up to BYTE_WORK_KEEP_LEN to trade
+     *                 memory for speed: each 384 bytes more keep one polynomial
      */
     public MlKem1024(Keccak keccak, short[] polyWork, byte[] byteWork) {
         kc = keccak;
         w = polyWork;
         t = byteWork;
-        short room = (short) ((short) ((short) polyWork.length - POLY_WORK_LEN) >> 8);
-        kept = (room > K) ? K : room;
+        short room = (short) ((short) byteWork.length - BYTE_WORK_LEN);
+        short n = 0;
+        while (n < K && room >= 384) {
+            n++;
+            room = (short) (room - 384);
+        }
+        kept = n;
         zetas = new short[128];
         gammas = new short[128];
 
@@ -408,11 +413,10 @@ public final class MlKem1024 {
      */
     private void wipe() {
         short[] f = w;
-        short len = (short) (POLY_WORK_LEN + (short) (kept << 8));
-        for (short i = 0; i < len; i++) {
+        for (short i = 0; i < POLY_WORK_LEN; i++) {
             f[i] = 0;
         }
-        Util.arrayFillNonAtomic(t, (short) 0, BYTE_WORK_LEN, (byte) 0);
+        Util.arrayFillNonAtomic(t, (short) 0, (short) (T_Y + (short) (384 * kept)), (byte) 0);
         kc.wipe();
     }
 
@@ -470,13 +474,14 @@ public final class MlKem1024 {
     }
 
     /**
-     * Where polynomial j of the vector of an encryption is, in the NTT domain:
-     * kept since the start of encrypt, or else built now in PB. j and kept are
+     * Polynomial j of the vector of an encryption, in the NTT domain, in PB:
+     * unpacked from where encrypt kept it, or else built now. j and kept are
      * public.
      */
     private short vector(short j) {
         if (j < kept) {
-            return (short) (PY + (short) (256 * j));
+            unpack(PB, (short) 12, t, (short) (T_Y + (short) (384 * j)));
+            return PB;
         }
         cbd2(PB, t, T_R, (byte) j);
         ntt(PB);
@@ -496,9 +501,9 @@ public final class MlKem1024 {
         short i;
         short j;
         for (j = 0; j < kept; j++) {
-            short y = (short) (PY + (short) (256 * j));
-            cbd2(y, tb, T_R, (byte) j);
-            ntt(y);
+            cbd2(PB, tb, T_R, (byte) j);
+            ntt(PB);
+            pack(PB, (short) 12, tb, (short) (T_Y + (short) (384 * j)), false);
         }
         for (i = 0; i < K; i++) {
             zero(PC);

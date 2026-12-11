@@ -31,15 +31,13 @@ public final class Keccak {
     public static final byte SUFFIX_SHAKE = (byte) 0x1F;
 
     /** Length of the work array the caller hands in. It should be transient. */
-    public static final short WORK_LEN = 252;
+    public static final short WORK_LEN = 204;
 
-    // Layout of the work array: the state, then scratch, then four counters.
-    private static final short BC = 200;        // 40 bytes: five lanes
-    private static final short LANE = 240;      // 8 bytes: one lane
-    private static final short POS = 248;       // next byte of the rate part
-    private static final short RATE = 249;
-    private static final short SUFFIX = 250;
-    private static final short SQUEEZING = 251;
+    // Layout of the work array: the state, then four counters.
+    private static final short POS = 200;       // next byte of the rate part
+    private static final short RATE = 201;
+    private static final short SUFFIX = 202;
+    private static final short SQUEEZING = 203;
 
     // Layout of the table of constants.
     private static final short PILN = 192;      // after the 24 round constants

@@ -9,10 +9,11 @@
  *
  * Install parameters (applet data, all optional):
  *   byte 0   ML-KEM: how many polynomials of the encryption vector to keep,
- *            0 to 4; the work array is 768 shorts plus 256 for each
- *   byte 1   LMS tree height: 5 or 10
+ *            0 to 4; the byte work array is 256 bytes plus 384 for each
+ *   byte 1   LMS tree height: 5 or 10, or 0 for no LMS (its commands are then
+ *            refused, and its working memory is not taken)
  *   byte 2   LMS Winternitz width: 4 or 8
- *   byte 3   memory of the ML-KEM work array: 0 cleared on deselect, 1 cleared on reset
+ *   byte 3   memory of the ML-KEM work arrays: 0 cleared on deselect, 1 cleared on reset
  * Defaults: 0, 5, 8, 0.
  *
  * Commands, class byte 0x80. Offsets and numbers are in P1 P2, high byte first.
@@ -37,9 +38,10 @@
  *                       transient memory cleared on reset, and cleared on
  *                       deselect (each at most 32767; JCSystem.getAvailableMemory)
  *
- * Working memory is transient: 252 bytes for Keccak, 121 for LMS, 256 and 64
- * for ML-KEM, and 1536 to 3584 bytes for its polynomials. Keys, the LMS tree
- * and the signature or ciphertext buffer are persistent.
+ * Working memory is transient: 204 bytes for Keccak, 121 for LMS (unless
+ * installed without), and for ML-KEM 1536 bytes of polynomials and 256 to 1792
+ * bytes of byte work array. Keys, the LMS tree and the signature or ciphertext
+ * buffer are persistent.
  */
 package com.kestosystems.javacard.pqctest;
 
@@ -73,7 +75,7 @@ public final class TestApplet extends Applet {
     private static final byte INS_MEMORY = (byte) 0x50;
 
     private final Keccak keccak;
-    private final Lms lms;
+    private final Lms lms;          // null if installed without LMS
     private final MlKem1024 kem;
     private final MessageDigest sha256;
 
@@ -83,28 +85,31 @@ public final class TestApplet extends Applet {
     private final byte[] ek;
     private final byte[] dk;
     private final byte[] big;       // the last signature, or a ciphertext
-    private final byte[] tmp;       // ML-KEM input, copied out of the command buffer
 
     private TestApplet(byte kemKeep, byte lmsHeight, byte lmsWidth, byte kemReset) {
         keccak = new Keccak(JCSystem.makeTransientByteArray(Keccak.WORK_LEN, JCSystem.CLEAR_ON_DESELECT));
-        lms = new Lms(lmsHeight, lmsWidth,
-                JCSystem.makeTransientByteArray(Lms.WORK_LEN, JCSystem.CLEAR_ON_DESELECT));
-        short polyLen = (short) (MlKem1024.POLY_WORK_LEN + (short) (kemKeep << 8));
-        byte polyMem = (kemReset != 0) ? JCSystem.CLEAR_ON_RESET : JCSystem.CLEAR_ON_DESELECT;
-        kem = new MlKem1024(keccak, JCSystem.makeTransientShortArray(polyLen, polyMem),
-                JCSystem.makeTransientByteArray(MlKem1024.BYTE_WORK_LEN, JCSystem.CLEAR_ON_DESELECT));
+        short bigLen = MlKem1024.CT_LEN;
+        if (lmsHeight != 0) {
+            lms = new Lms(lmsHeight, lmsWidth,
+                    JCSystem.makeTransientByteArray(Lms.WORK_LEN, JCSystem.CLEAR_ON_DESELECT));
+            tree = new byte[lms.treeLength()];
+            if (bigLen < lms.signatureLength()) {
+                bigLen = lms.signatureLength();
+            }
+        } else {
+            lms = null;
+            tree = null;
+        }
+        byte kemMem = (kemReset != 0) ? JCSystem.CLEAR_ON_RESET : JCSystem.CLEAR_ON_DESELECT;
+        short byteLen = (short) (MlKem1024.BYTE_WORK_LEN + (short) (384 * kemKeep));
+        kem = new MlKem1024(keccak, JCSystem.makeTransientShortArray(MlKem1024.POLY_WORK_LEN, kemMem),
+                JCSystem.makeTransientByteArray(byteLen, kemMem));
         sha256 = MessageDigest.getInstance(MessageDigest.ALG_SHA_256, false);
-        tmp = JCSystem.makeTransientByteArray(MlKem1024.SEED_LEN, JCSystem.CLEAR_ON_DESELECT);
 
         seed = new byte[Lms.SEED_LEN];
         id = new byte[Lms.ID_LEN];
-        tree = new byte[lms.treeLength()];
         ek = new byte[MlKem1024.EK_LEN];
         dk = new byte[MlKem1024.DK_LEN];
-        short bigLen = lms.signatureLength();
-        if (bigLen < MlKem1024.CT_LEN) {
-            bigLen = MlKem1024.CT_LEN;
-        }
         big = new byte[bigLen];
     }
 
@@ -134,7 +139,11 @@ public final class TestApplet extends Applet {
         short len = apdu.setIncomingAndReceive();
         short p = Util.getShort(buf, ISO7816.OFFSET_P1);
         short out = 0;
-        switch (buf[ISO7816.OFFSET_INS]) {
+        byte ins = buf[ISO7816.OFFSET_INS];
+        if (lms == null && ins >= INS_LMS_SET_KEY && ins <= INS_LMS_SIGN) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        switch (ins) {
             case INS_HASH_START:
                 hashStart(buf[ISO7816.OFFSET_P1]);
                 keccak.absorb(buf, ISO7816.OFFSET_CDATA, len);
@@ -185,8 +194,9 @@ public final class TestApplet extends Applet {
                 if (len != MlKem1024.SEED_LEN) {
                     ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
                 }
-                Util.arrayCopyNonAtomic(buf, ISO7816.OFFSET_CDATA, tmp, (short) 0, MlKem1024.SEED_LEN);
-                kem.keyGen(tmp, (short) 0, ek, (short) 0, dk, (short) 0);
+                // d and z are read from the command buffer; nothing writes it
+                // before keyGen is done with them.
+                kem.keyGen(buf, ISO7816.OFFSET_CDATA, ek, (short) 0, dk, (short) 0);
                 keccak.init(Keccak.RATE_SHA3_256, Keccak.SUFFIX_SHA3);
                 keccak.absorb(ek, (short) 0, MlKem1024.EK_LEN);
                 keccak.squeeze(buf, (short) 0, (short) 32);
@@ -196,8 +206,9 @@ public final class TestApplet extends Applet {
                 if (len != MlKem1024.MSG_LEN) {
                     ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
                 }
-                Util.arrayCopyNonAtomic(buf, ISO7816.OFFSET_CDATA, tmp, (short) 0, MlKem1024.MSG_LEN);
-                kem.encaps(ek, (short) 0, tmp, (short) 0, big, (short) 0, buf, (short) 0);
+                // m is read from the command buffer; the secret is written over
+                // its start only at the end, when m is no longer used.
+                kem.encaps(ek, (short) 0, buf, ISO7816.OFFSET_CDATA, big, (short) 0, buf, (short) 0);
                 out = MlKem1024.SS_LEN;
                 break;
             case INS_KEM_DECAPS:
