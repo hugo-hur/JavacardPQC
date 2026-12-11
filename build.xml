@@ -5,11 +5,14 @@
 
   Converts the library to a CAP file for a Java Card 3.0.5 card: ant cap
   The same for the test applet, which uses the library:          ant testcap
-  The same for the PqcToken applet (token/applet):                ant tokencap
+  The token applets, one per algorithm (token/ec, token/mlkem, token/hss):
+                                                                  ant tokencaps
 
-  Needs two downloads that are not part of this repository (see README):
+  Needs downloads that are not part of this repository (see README):
     tools/ant-javacard.jar          github.com/martinpaljak/ant-javacard, v26.11.25
     sdk/mirror/jc320v26.1_kit       Oracle's Java Card kit 26.1
+    tools/globalplatform/           GlobalPlatform API 1.0 (token applets only),
+                                    github.com/OpenJavaCard/globalplatform-exports
 
   The library needs a card with the optional 32-bit int type, so it is
   converted with ints="true"; a card without int refuses to load it. The
@@ -63,21 +66,68 @@
   <target name="clean">
     <delete dir="build"/>
   </target>
-  <target name="tokencap" depends="cap">
+  <!--
+    The token applets, one per algorithm, each its own CAP file. They use the
+    card's GlobalPlatform PIN, so they import the GlobalPlatform API 1.0
+    (tools/globalplatform, see README).
+  -->
+  <target name="eccap">
     <taskdef name="javacard" classname="pro.javacard.ant.JavaCard" classpath="tools/ant-javacard.jar"/>
+    <mkdir dir="build/cap"/>
     <javacard jckit="${jckit}">
       <cap targetsdk="3.0.5"
-           package="com.kestosystems.javacard.pqctoken"
-           aid="F0505143544F4B454E"
+           package="com.kestosystems.javacard.ectoken"
+           aid="F04543544F4B454E"
            version="0.1"
-           sources="token/applet"
-           classes="build/cap/token-classes"
-           output="build/cap/pqctoken.cap"
+           sources="token/ec"
+           classes="build/cap/ec-classes"
+           output="build/cap/ectoken.cap"
            ints="false"
            verify="true">
-        <applet class="com.kestosystems.javacard.pqctoken.PqcToken" aid="F0505143544F4B454E01"/>
-        <import exps="build/cap/export" jar="build/cap/javacard-pqc.jar"/>
+        <applet class="com.kestosystems.javacard.ectoken.EcToken" aid="F04543544F4B454E01"/>
+        <import exps="tools/globalplatform/exports" jar="tools/globalplatform/gpapi-globalplatform.jar"/>
       </cap>
     </javacard>
   </target>
+  <target name="mlkemcap" depends="cap">
+    <taskdef name="javacard" classname="pro.javacard.ant.JavaCard" classpath="tools/ant-javacard.jar"/>
+    <mkdir dir="build/cap"/>
+    <javacard jckit="${jckit}">
+      <cap targetsdk="3.0.5"
+           package="com.kestosystems.javacard.mlkemtoken"
+           aid="F04D4C4B454D544F4B"
+           version="0.1"
+           sources="token/mlkem"
+           classes="build/cap/mlkemtoken-classes"
+           output="build/cap/mlkemtoken.cap"
+           ints="false"
+           verify="true">
+        <applet class="com.kestosystems.javacard.mlkemtoken.MlKemToken" aid="F04D4C4B454D544F4B01"/>
+        <import exps="build/cap/export" jar="build/cap/javacard-pqc.jar"/>
+        <import exps="tools/globalplatform/exports" jar="tools/globalplatform/gpapi-globalplatform.jar"/>
+      </cap>
+    </javacard>
+  </target>
+
+  <target name="hsscap" depends="cap">
+    <taskdef name="javacard" classname="pro.javacard.ant.JavaCard" classpath="tools/ant-javacard.jar"/>
+    <mkdir dir="build/cap"/>
+    <javacard jckit="${jckit}">
+      <cap targetsdk="3.0.5"
+           package="com.kestosystems.javacard.hsstoken"
+           aid="F0485353544F4B454E"
+           version="0.1"
+           sources="token/hss"
+           classes="build/cap/hsstoken-classes"
+           output="build/cap/hsstoken.cap"
+           ints="false"
+           verify="true">
+        <applet class="com.kestosystems.javacard.hsstoken.HssToken" aid="F0485353544F4B454E01"/>
+        <import exps="build/cap/export" jar="build/cap/javacard-pqc.jar"/>
+        <import exps="tools/globalplatform/exports" jar="tools/globalplatform/gpapi-globalplatform.jar"/>
+      </cap>
+    </javacard>
+  </target>
+
+  <target name="tokencaps" depends="eccap,mlkemcap,hsscap"/>
 </project>

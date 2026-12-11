@@ -1,20 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hugo Hurskainen
 
-// module.cpp - a PKCS#11 3.2 module (Cryptoki) for the PqcToken applet.
+// module.cpp - a PKCS#11 3.2 module (Cryptoki) for the token applets, one per
+// algorithm (token/mlkem, token/ec, token/hss).
 //
-// One slot, holding one token: the applet. Its keys are fixed objects that
-// exist once they have been made on the card:
-//   handle 1, 2  HSS public / private key   CKM_HSS_KEY_PAIR_GEN, CKM_HSS (sign)
-//   handle 3, 4  ML-KEM-1024 public / private  CKM_ML_KEM_KEY_PAIR_GEN, CKM_ML_KEM (decapsulate)
-//   handle 5, 6  P-384 public / private     CKM_EC_KEY_PAIR_GEN, CKM_ECDH1_DERIVE
-// Shared secrets from C_DecapsulateKey and C_DeriveKey become session
-// objects (generic secret keys) held in this process.
+// One slot, holding one token: the card, with whichever of the applets it
+// has. They share the card's GlobalPlatform PIN, so one C_Login serves all.
+// Their keys are fixed objects that exist once they have been made on the card:
+//   handle 1, 2  ML-KEM-1024 public / private  CKM_ML_KEM_KEY_PAIR_GEN, CKM_ML_KEM (decapsulate)
+//   handle 3, 4  P-384 public / private     CKM_EC_KEY_PAIR_GEN, CKM_ECDH1_DERIVE
+//   handle 5, 6  HSS public / private key   CKM_HSS_KEY_PAIR_GEN, CKM_HSS (sign)
+// Only the mechanisms of the applets on the card are offered. Shared secrets
+// from C_DecapsulateKey and C_DeriveKey become session objects (generic
+// secret keys) held in this process.
 //
 // Which card: today only the jCardSim simulator, chosen by environment
 // variables (for tests):
-//   PQCTOKEN_SIM_CLASSPATH  class path with TokenSimHost, the applet and jCardSim
-//   PQCTOKEN_SIM_INSTALL    the applet's install parameters in hex (PIN included)
+//   PQCTOKEN_SIM_CLASSPATH  class path with TokenSimHost, the applets and jCardSim
+//   PQCTOKEN_SIM_INSTALL    the applets to install, comma-separated, each
+//                           <applet>:<install parameters in hex> with <applet>
+//                           ec, mlkem or hss (the PIN may be among them)
 //   PQCTOKEN_JAVA           the java command (default: java)
 // Without them the slot holds no token. A PC/SC card reader comes next.
 //
@@ -48,8 +53,8 @@ using pqctoken::TransportError;
 namespace
 {
     constexpr CK_SLOT_ID kSlot = 0;
-    constexpr CK_OBJECT_HANDLE kHssPublic = 1, kHssPrivate = 2, kKemPublic = 3, kKemPrivate = 4, kEcPublic = 5,
-                               kEcPrivate = 6, kFirstSecret = 100;
+    constexpr CK_OBJECT_HANDLE kKemPublic = 1, kKemPrivate = 2, kEcPublic = 3, kEcPrivate = 4, kHssPublic = 5,
+                               kHssPrivate = 6, kFirstSecret = 100;
     // secp384r1 as a DER object identifier, the CKA_EC_PARAMS of a P-384 key.
     constexpr std::uint8_t kP384Oid[] = {0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22};
     constexpr std::string_view kInterfaceName = "PKCS 11";
@@ -113,6 +118,8 @@ namespace
             return CKR_USER_NOT_LOGGED_IN;
         case 0x6983:
             return CKR_PIN_LOCKED;
+        case 0x6985:
+            return CKR_USER_PIN_NOT_INITIALIZED; // the card has no PIN yet
         case 0x69a0:
             return CKR_KEY_HANDLE_INVALID;
         case 0x69a1:
@@ -256,7 +263,7 @@ namespace
         case kHssPublic:
         case kHssPrivate:
             a[CKA_KEY_TYPE] = Ulong(CKK_HSS);
-            a[CKA_ID] = Bytes{1};
+            a[CKA_ID] = Bytes{3};
             a[CKA_LABEL] = Text("HSS signing key");
             a[CKA_KEY_GEN_MECHANISM] = Ulong(CKM_HSS_KEY_PAIR_GEN);
             a[CKA_HSS_LEVELS] = Ulong(1);
@@ -276,7 +283,7 @@ namespace
         case kKemPublic:
         case kKemPrivate:
             a[CKA_KEY_TYPE] = Ulong(CKK_ML_KEM);
-            a[CKA_ID] = Bytes{2};
+            a[CKA_ID] = Bytes{1};
             a[CKA_LABEL] = Text("ML-KEM-1024 key");
             a[CKA_KEY_GEN_MECHANISM] = Ulong(CKM_ML_KEM_KEY_PAIR_GEN);
             a[CKA_PARAMETER_SET] = Ulong(CKP_ML_KEM_1024);
@@ -291,7 +298,7 @@ namespace
         case kEcPublic:
         case kEcPrivate:
             a[CKA_KEY_TYPE] = Ulong(CKK_EC);
-            a[CKA_ID] = Bytes{3};
+            a[CKA_ID] = Bytes{2};
             a[CKA_LABEL] = Text("P-384 key");
             a[CKA_KEY_GEN_MECHANISM] = Ulong(CKM_EC_KEY_PAIR_GEN);
             a[CKA_EC_PARAMS] = Bytes(std::begin(kP384Oid), std::end(kP384Oid));
@@ -335,7 +342,7 @@ namespace
     std::vector<CK_OBJECT_HANDLE> AllObjects(const TokenInfo &info, CK_SESSION_HANDLE session)
     {
         std::vector<CK_OBJECT_HANDLE> out;
-        for (CK_OBJECT_HANDLE h = kHssPublic; h <= kEcPrivate; ++h)
+        for (CK_OBJECT_HANDLE h = kKemPublic; h <= kHssPrivate; ++h)
             if (ObjectExists(h, info) && (!IsPrivateObject(h) || g.logged_in))
                 out.push_back(h);
         for (const auto &[h, s] : g.secrets)
@@ -459,14 +466,38 @@ namespace
         if (!cp || !*cp || !install)
             return nullptr;
         const char *java = std::getenv("PQCTOKEN_JAVA");
-        Bytes data;
-        const std::string hex(install);
-        if (hex.size() % 2)
-            throw TransportError("PQCTOKEN_SIM_INSTALL is not hex");
-        for (std::size_t i = 0; i < hex.size(); i += 2)
-            data.push_back(static_cast<std::uint8_t>(std::stoul(hex.substr(i, 2), nullptr, 16)));
-        auto t = std::make_unique<pqctoken::SimTransport>(java && *java ? java : "java", cp, data);
-        Wipe(data);
+        std::vector<pqctoken::SimInstall> installs;
+        const std::string all(install);
+        for (std::size_t at = 0; at <= all.size();)
+        {
+            std::size_t end = all.find(',', at);
+            if (end == std::string::npos)
+                end = all.size();
+            const std::string item = all.substr(at, end - at);
+            const std::size_t colon = item.find(':');
+            const std::string hex = colon == std::string::npos ? "" : item.substr(colon + 1);
+            if (colon == std::string::npos || hex.size() % 2 ||
+                hex.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+                throw TransportError("PQCTOKEN_SIM_INSTALL: expected <applet>:<hex>,...");
+            pqctoken::SimInstall i{item.substr(0, colon), {}};
+            for (std::size_t k = 0; k < hex.size(); k += 2)
+                i.data.push_back(static_cast<std::uint8_t>(std::stoul(hex.substr(k, 2), nullptr, 16)));
+            installs.push_back(std::move(i));
+            at = end + 1;
+        }
+        std::unique_ptr<pqctoken::Transport> t;
+        try
+        {
+            t = std::make_unique<pqctoken::SimTransport>(java && *java ? java : "java", cp, installs);
+        }
+        catch (...)
+        {
+            for (auto &i : installs)
+                Wipe(i.data);
+            throw;
+        }
+        for (auto &i : installs)
+            Wipe(i.data);
         return std::make_unique<TokenCard>(std::move(t));
     }
 
@@ -696,6 +727,31 @@ namespace
         {CKM_EC_KEY_PAIR_GEN, {384, 384, CKF_HW | CKF_GENERATE_KEY_PAIR | CKF_EC_F_P | CKF_EC_OID | CKF_EC_UNCOMPRESS}},
         {CKM_ECDH1_DERIVE, {384, 384, CKF_HW | CKF_DERIVE | CKF_EC_F_P | CKF_EC_OID | CKF_EC_UNCOMPRESS}},
     };
+
+    // Whether the card has the applet behind a mechanism.
+    bool Offered(CK_MECHANISM_TYPE type)
+    {
+        switch (type)
+        {
+        case CKM_HSS_KEY_PAIR_GEN:
+        case CKM_HSS:
+            return Card().Has(pqctoken::Applet::Hss);
+        case CKM_ML_KEM_KEY_PAIR_GEN:
+        case CKM_ML_KEM:
+            return Card().Has(pqctoken::Applet::MlKem);
+        case CKM_EC_KEY_PAIR_GEN:
+        case CKM_ECDH1_DERIVE:
+            return Card().Has(pqctoken::Applet::Ec);
+        default:
+            return false;
+        }
+    }
+
+    void RequireMechanism(CK_MECHANISM_TYPE type)
+    {
+        if (!Offered(type))
+            throw Rv{CKR_MECHANISM_INVALID};
+    }
 } // namespace
 
 PQC_EXPORT CK_RV C_GetMechanismList(CK_SLOT_ID slotID, CK_MECHANISM_TYPE_PTR pMechanismList, CK_ULONG_PTR pulCount)
@@ -707,7 +763,11 @@ PQC_EXPORT CK_RV C_GetMechanismList(CK_SLOT_ID slotID, CK_MECHANISM_TYPE_PTR pMe
             Card();
             if (!pulCount)
                 return CKR_ARGUMENTS_BAD;
-            constexpr CK_ULONG n = std::size(kMechanisms);
+            std::vector<CK_MECHANISM_TYPE> list;
+            for (const MechanismEntry &m : kMechanisms)
+                if (Offered(m.type))
+                    list.push_back(m.type);
+            const CK_ULONG n = list.size();
             if (!pMechanismList)
             {
                 *pulCount = n;
@@ -719,7 +779,7 @@ PQC_EXPORT CK_RV C_GetMechanismList(CK_SLOT_ID slotID, CK_MECHANISM_TYPE_PTR pMe
                 return CKR_BUFFER_TOO_SMALL;
             }
             for (CK_ULONG i = 0; i < n; ++i)
-                pMechanismList[i] = kMechanisms[i].type;
+                pMechanismList[i] = list[i];
             *pulCount = n;
             return CKR_OK;
         });
@@ -735,7 +795,7 @@ PQC_EXPORT CK_RV C_GetMechanismInfo(CK_SLOT_ID slotID, CK_MECHANISM_TYPE type, C
             if (!pInfo)
                 return CKR_ARGUMENTS_BAD;
             for (const MechanismEntry &m : kMechanisms)
-                if (m.type == type)
+                if (m.type == type && Offered(type))
                 {
                     *pInfo = m.info;
                     return CKR_OK;
@@ -970,7 +1030,7 @@ PQC_EXPORT CK_RV C_DestroyObject(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hO
             RequireSession(hSession);
             const auto it = g.secrets.find(hObject);
             if (it == g.secrets.end())
-                return hObject >= kHssPublic && hObject <= kEcPrivate ? CKR_ACTION_PROHIBITED
+                return hObject >= kKemPublic && hObject <= kHssPrivate ? CKR_ACTION_PROHIBITED
                                                                       : CKR_OBJECT_HANDLE_INVALID;
             Wipe(it->second.value);
             g.secrets.erase(it);
@@ -1004,6 +1064,7 @@ PQC_EXPORT CK_RV C_GenerateKeyPair(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR 
                     if (const CK_ATTRIBUTE *a = FindAttr(t, n, type); a && *AttrUlong(*a) != want)
                         throw Rv{CKR_TEMPLATE_INCONSISTENT};
             };
+            RequireMechanism(pMechanism->mechanism);
             switch (pMechanism->mechanism)
             {
             case CKM_HSS_KEY_PAIR_GEN:
@@ -1055,6 +1116,7 @@ PQC_EXPORT CK_RV C_SignInit(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechan
                 return CKR_OPERATION_ACTIVE;
             if (pMechanism->mechanism != CKM_HSS)
                 return CKR_MECHANISM_INVALID;
+            RequireMechanism(pMechanism->mechanism);
             if (pMechanism->pParameter || pMechanism->ulParameterLen)
                 return CKR_MECHANISM_PARAM_INVALID;
             const TokenInfo info = Refresh();
@@ -1183,6 +1245,7 @@ PQC_EXPORT CK_RV C_DeriveKey(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMecha
                 return CKR_ARGUMENTS_BAD;
             if (pMechanism->mechanism != CKM_ECDH1_DERIVE)
                 return CKR_MECHANISM_INVALID;
+            RequireMechanism(pMechanism->mechanism);
             if (!pMechanism->pParameter || pMechanism->ulParameterLen != sizeof(CK_ECDH1_DERIVE_PARAMS))
                 return CKR_MECHANISM_PARAM_INVALID;
             const auto *p = static_cast<const CK_ECDH1_DERIVE_PARAMS *>(pMechanism->pParameter);
@@ -1226,6 +1289,7 @@ PQC_EXPORT CK_RV C_DecapsulateKey(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR p
                 return CKR_ARGUMENTS_BAD;
             if (pMechanism->mechanism != CKM_ML_KEM)
                 return CKR_MECHANISM_INVALID;
+            RequireMechanism(pMechanism->mechanism);
             if (pMechanism->pParameter || pMechanism->ulParameterLen)
                 return CKR_MECHANISM_PARAM_INVALID;
             if (ulCiphertextLen != pqctoken::kMlKemCiphertextSize)

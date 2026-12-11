@@ -9,7 +9,8 @@ knows about any particular applet or product.
 PC and inside the jCardSim card simulator, and converts to a CAP file for a
 Java Card 3.0.5 card with the optional 32-bit `int` type. Keccak,
 ML-KEM-1024 and LMS have run on one card, an NXP J3R180, with the same results
-as the models; see "On a card" below. PqcToken has not run on a card.**
+as the models, and so have the three token applets; see "On a card" and "Token
+applets" below. Their PKCS#11 module reaches only the simulator so far.**
 
 **The library needs 32-bit integers.** A card without `int` support refuses to
 load it. An earlier version used only `byte` and `short`; on the J3R180 it
@@ -86,6 +87,10 @@ applet's free-memory command:
   install (6F00), though LMS's work array is only 121 bytes. Its two SHA-256
   objects seem to take transient memory of their own: with LMS installed and
   no ML-KEM polynomials kept, only 98 bytes cleared on reset were free.
+- With a P-384 key pair and key agreement as well (install byte 4, built as
+  the P-384 token applet builds them) and four polynomials kept, 320 bytes were left, and
+  using the key took no more. ECDH took 0.10 s next to 35.5 s of ML-KEM in one
+  session, and a point not on the curve was refused.
 
 **LMS** (height 5, W4, the test applet keeping no ML-KEM polynomials), one
 run of the key and three signatures:
@@ -153,6 +158,22 @@ git clone --depth 1 --filter=blob:none --sparse https://github.com/martinpaljak/
 git -C sdk/mirror sparse-checkout set jc320v26.1_kit
 ```
 
+The token applets (`ant tokencaps`) and their simulator checks also need the
+GlobalPlatform API 1.0, for the card's PIN. As downloaded on 2026-12-11 from
+github.com/OpenJavaCard/globalplatform-exports (commit of 2020-09-30), a third
+party's copy of GlobalPlatform's files, which may be used under
+GlobalPlatform's licence agreement (`GP-Specification-License-Agreement.pdf`
+in the same repository: free, for products that comply with the
+specification; no sublicensing or modifying):
+
+| What | From that repository | SHA-256 |
+|---|---|---|
+| `tools/globalplatform/exports/org/globalplatform/javacard/globalplatform.exp` | `org.globalplatform-1.0/exports/...` | `7a1f4db9e11d66ed76f44120a03ae17a776d3b6ba4646bfc028cd5bbd5d02f33` |
+| `tools/globalplatform/gpapi-globalplatform.jar` | `org.globalplatform-1.0/gpapi-globalplatform.jar` | `caa4c4102e36b940c489ddb56f0c962be01ccd9c82fde35bddf8434748db7201` |
+
+Version 1.0 is the oldest and already has the global PIN, so any
+GlobalPlatform card takes applets built against it.
+
 ## Running in a card simulator
 
 ```bash
@@ -182,69 +203,135 @@ on request. Never install it on a card that holds anything real. Its commands
 are listed at the top of `TestApplet.java`.
 
 Not here: verification of LMS signatures (it runs off the card), HSS of more
-than one level, and other ML-KEM sizes. PqcToken gives out one-level HSS.
+than one level, and other ML-KEM sizes.
 
-## A generic token and its PKCS#11 module
+## Token applets and their PKCS#11 module
 
 `token/` makes the library usable by any program through PKCS#11, the
-standard interface for cryptographic tokens. It has two parts:
+standard interface for cryptographic tokens.
 
-1. **The PqcToken applet** (`token/applet`), on the card: one key of each kind,
-   made inside the card and never given out.
-   - An HSS signing key (RFC 8554, one level: an LMS tree of height 5 or 10).
-     The card counts its signatures and commits the count before a signature
-     leaves the card.
-   - An ML-KEM-1024 key pair, for decapsulation, with a lifetime limit set at
-     install.
-   - A P-384 key pair, using the card's own elliptic-curve key agreement.
-2. **The PKCS#11 module** (`token/pkcs11`), on the PC: a shared library
-   (`libpqctoken-pkcs11.so`, C++23 with the standard C entry points) that turns
-   PKCS#11 calls into the applet's card commands.
+**Three applets, one per algorithm**, each its own package and CAP file, so a
+card carries only what it needs. Each holds one key, made inside the card and
+never given out:
 
-   | PKCS#11 | On the card |
-   |---|---|
-   | `C_GenerateKeyPair` with `CKM_HSS_KEY_PAIR_GEN`, `CKM_ML_KEM_KEY_PAIR_GEN`, `CKM_EC_KEY_PAIR_GEN` (P-384) | key generation |
-   | `C_Sign` with `CKM_HSS` | HSS signature |
-   | `C_DecapsulateKey` with `CKM_ML_KEM` (PKCS#11 3.2) | ML-KEM decapsulation |
-   | `C_DeriveKey` with `CKM_ECDH1_DERIVE` (`CKD_NULL`) | P-384 key agreement |
-   | `C_Login`, `C_FindObjects`, `C_GetAttributeValue` | PIN, keys, public keys |
+| Applet | Source | Key | CAP file |
+|---|---|---|---|
+| `MlKemToken` | `token/mlkem` | ML-KEM-1024, for decapsulation, with a lifetime limit set at install | `ant mlkemcap` |
+| `EcToken` | `token/ec` | P-384, on the card's own elliptic-curve key agreement | `ant eccap` |
+| `HssToken` | `token/hss` | HSS signing (RFC 8554, one level: an LMS tree of height 5 or 10); the card counts its signatures and commits the count before a signature can leave | `ant hsscap` |
 
-   Shared secrets come back as session objects (generic secret keys). The
-   module offers the 3.2 function table through `C_GetInterface` and the 2.40
-   one through `C_GetFunctionList`. Public-key operations the host does
-   itself (verification, encapsulation) are not offered.
+`ant tokencaps` builds all three. For tapir, an opening card carries
+`MlKemToken` and `EcToken`; a writer card may carry `HssToken` next to tapir's
+own writer applet, with a key of its own that the writer applet cannot reach.
+
+**One PIN for all of them: the card's GlobalPlatform PIN** (`CardPin.java`,
+the same in each package). Verified through any of the applets, it holds for
+all of them until LOGOUT, sent to any of them, or a card reset; selecting
+another applet does not undo it. An applet installed with a PIN in its data
+sets the card's PIN, with 3 tries, but only if the card has none yet:
+installing with a PIN on a card that has one fails. Who can change the PIN:
+the GlobalPlatform API reserves it to an applet with the CVM Management
+privilege, but the J3R180 lets any applet change it (see below). These
+applets change it only while being installed, which takes the card manager's
+keys; so the PIN is as safe as those keys, which must not stay the factory
+ones on a card that is given out.
+
+**Memory:** every work array is transient. If one does not fit, the
+installation fails rather than keep working values in persistent memory.
+`MlKemToken` makes its byte work array last, as large as fits, and its INFO
+tells how many polynomials it keeps. `HssToken` builds a signature in a
+persistent buffer: it is public once it leaves, and one cut off before the
+count is committed cannot be read out.
+
+**The PKCS#11 module** (`token/pkcs11`), on the PC: a shared library
+(`libpqctoken-pkcs11.so`, C++23 with the standard C entry points). It finds
+which of the three applets the card has and shows them as one token, with one
+login; it selects the right applet for each call and offers only the
+mechanisms of the applets that are there.
+
+| PKCS#11 | On the card |
+|---|---|
+| `C_GenerateKeyPair` with `CKM_ML_KEM_KEY_PAIR_GEN`, `CKM_EC_KEY_PAIR_GEN` (P-384), `CKM_HSS_KEY_PAIR_GEN` | key generation |
+| `C_DecapsulateKey` with `CKM_ML_KEM` (PKCS#11 3.2) | ML-KEM decapsulation |
+| `C_DeriveKey` with `CKM_ECDH1_DERIVE` (`CKD_NULL`) | P-384 key agreement |
+| `C_Sign` with `CKM_HSS` | HSS signature |
+| `C_Login`, `C_FindObjects`, `C_GetAttributeValue` | the card's PIN, keys, public keys |
+
+Keys are objects 1 and 2 (ML-KEM), 3 and 4 (P-384), 5 and 6 (HSS), with
+`CKA_ID` 1, 2 and 3. Shared secrets come back as session objects (generic
+secret keys). The module offers the 3.2 function table through
+`C_GetInterface` and the 2.40 one through `C_GetFunctionList`. Public-key
+operations the host does itself (verification, encapsulation) are not offered.
+A card without a PIN answers `C_Login` with `CKR_USER_PIN_NOT_INITIALIZED`.
 
 PKCS#11 runs on the PC, never on the card: the same module serves the real
 card and the simulator, and only the transport differs. Today the module
 reaches only the simulator, chosen by environment variables (see the top of
-`token/pkcs11/module.cpp`); a PC/SC card reader comes when the cards are here.
+`token/pkcs11/module.cpp`).
 
 `token/pkcs11/pqc_pkcs11.h` is the part of the PKCS#11 3.2 interface the
 module uses, written for this project. `token/pkcs11/check_header.py DIR`
 compares it with the official OASIS 3.2 headers in DIR: the order and
 argument counts of all 104 functions and every constant. Checked on
-2026-12-04: no differences; the sizes of all its structures and the offsets
-in the function tables were compared too.
+2026-12-11: 110 constants, no differences; on 2026-12-04 the sizes of all its
+structures and the offsets in the function tables were compared too.
 
 ```
 make -C token/pkcs11                  build the module
-sh token/test/run_checks.sh           the module against the applet in jCardSim
-ant tokencap                          the applet as a CAP file
+sh token/test/run_checks.sh           the module against the applets in jCardSim
+ant tokencaps                         the three applets as CAP files
 ```
 
-`token/test/check_module.py` loads the module with Python's ctypes, as any
-program would, and checks 62 things: the interfaces, sessions, PIN and its
-blocking, key generation and its refusals, attributes, HSS signatures checked
-with the independent RFC 8554 verifier in `model/run_checks.py`, ML-KEM
-decapsulation against an encapsulation by OpenSSL 3.5, P-384 key agreement
-against OpenSSL, refusal of a point not on the curve, the decapsulation
-limit, and signing until the key is used up. It was seen to fail with the
-module signing one byte short, with the applet ignoring its decapsulation
-limit, and with the module giving out a secret marked sensitive. `ant
-tokencap`: 0 errors, about 3.6 KB of card components on top of the library.
+The simulator has no GlobalPlatform API, so `token/sim/gp` stands in for it
+with a card PIN that, like the J3R180's, any applet may set. The applets are
+compiled against the real API's jar either way.
 
-Not shown: anything on a card; that a card refuses a P-384 point not on its
-curve (jCardSim does); any PKCS#11 application other than the test.
+`token/test/check_module.py` loads the module with Python's ctypes, as any
+program would. With all three applets in the simulator (the ML-KEM one sets
+the PIN) it checks 63 things: the interfaces, sessions, the PIN and its
+blocking, key generation and its refusals, attributes and key IDs, HSS
+signatures checked with the independent RFC 8554 verifier in
+`model/run_checks.py`, ML-KEM decapsulation against an encapsulation by
+OpenSSL 3.5, P-384 key agreement against OpenSSL, refusal of a point not on
+the curve, the decapsulation limit, and signing until the key is used up, all
+behind one login. With the P-384 applet alone and no PIN, 6 more: only its
+mechanisms are offered, and the login is refused as above. Earlier versions of
+these checks (commit `de37287`, one applet holding all three keys) were seen to
+fail with the module signing one byte short, with the applet ignoring its
+decapsulation limit, and with the module giving out a secret marked sensitive.
+Card components: `MlKemToken` 1.9 KB, `EcToken` 1.9 KB, `HssToken` 2.1 KB, the
+first and last on top of the library.
+
+**On the J3R180** (2026-12-11), driven by card commands from Python, since the
+module has no PC/SC transport yet:
+
+- *The card's PIN.* An applet set it while being installed; a second instance,
+  installed without the CVM Management privilege, replaced it: the J3R180
+  does not enforce that privilege. A wrong PIN counted down the tries. Later
+  installing `MlKemToken` with a PIN on that card failed (6985), as it should.
+- *Opening card* (`MlKemToken` and `EcToken`): the PIN, given to the ML-KEM
+  applet only, showed as verified in the P-384 applet. P-384 key pair 0.05 s,
+  ECDH 0.11 s, matching Python's `cryptography`; a point not on the curve was
+  refused (6A80). ML-KEM, keeping all four polynomials: key pair 35.0 s,
+  decapsulation of OpenSSL's ciphertext 35.5 s with OpenSSL's secret. LOGOUT
+  sent to the P-384 applet then made the ML-KEM applet refuse (6982).
+  (Before the split, the same ML-KEM and P-384 code as one applet, PqcToken:
+  installed next to the test applet holding about 1.8 KB of memory cleared on
+  reset, it kept none of the four polynomials; next to one holding about
+  2.6 KB it did not install, 6F00.)
+- *Writer card* (`HssToken` next to tapir's writer applet, converted for this
+  test): with the writer applet at height 10, `HssToken` at height 10 did not
+  install (6F00, persistent memory: about 101 KB for the writer applet's tree,
+  ledger, key list and certificate, about 37 KB for this one) while the test
+  applet and the other token packages were on the card; with them removed, it
+  did. How much memory is left then is not known (the card's free-memory
+  answer stops at 32 KB). At height 5 next to it: key generation 93.8 s,
+  signatures 4.6-4.8 s, each passing the RFC 8554 verifier and failing for a
+  changed message; signing before the PIN was refused; after the writer applet
+  had been selected, the last signature could no longer be read (6985).
+
+Not shown: the module on a card (no PC/SC transport); any PKCS#11 application
+other than the test; `HssToken` at height 10 or W8 generating a key on a card.
 
 ## Layout
 
@@ -259,14 +346,15 @@ test/stubs/                          PC stand-ins for the card's own classes;
                                      never loaded onto a card
 test/applet/                         a test applet: the library behind card commands
 test/sim/                            runs that applet in the jCardSim simulator
-token/applet/                        the PqcToken applet: HSS, ML-KEM-1024, P-384
-token/pkcs11/                        its PKCS#11 module for the PC, and our
+token/mlkem/, token/ec/, token/hss/  the token applets, one per algorithm
+token/pkcs11/                        their PKCS#11 module for the PC, and our
                                      PKCS#11 3.2 header with its check
-token/sim/                           runs PqcToken in jCardSim for the module
+token/sim/                           runs the applets in jCardSim for the module;
+                                     gp/ stands in for the GlobalPlatform API
 token/test/                          the module, end to end, against the simulator
 build.xml                            converts the library (ant cap), the test
-                                     applet (ant testcap) and PqcToken (ant tokencap)
-                                     to CAP files
+                                     applet (ant testcap) and the token applets
+                                     (ant tokencaps) to CAP files
 ```
 
 ## Rules the code follows
@@ -346,20 +434,26 @@ build.xml                            converts the library (ant cap), the test
 
 ## Open
 
-- On a card, still to measure: LMS of height 10 and with W8, and PqcToken.
+- On a card, still to measure: LMS of height 10 and with W8.
+- A PC/SC transport for the PKCS#11 module, so it reaches a real card.
 - LMS signing could avoid recomputing the neighbouring leaf, about two thirds
   of its hash calls, by storing the leaves (32 KB more for height 10).
 - ML-KEM on the J3R180 still takes about 35 s per decapsulation. Ideas not
   tried: `mul` written into the NTT loops; packing keys and ciphertexts into
   RAM and copying them out once.
 - Whether LMS and ML-KEM keeping all four fit in one applet on the J3R180
-  (they did not in the test applet).
+  (they did not in the test applet); moot while they are separate applets.
+- How much persistent memory a writer card has left with the writer applet
+  and `HssToken` both at height 10; it needs a free-memory query that counts
+  past 32 KB.
+- Whether a new J3R180 reports its global PIN as not set (`isActive()` false)
+  before any applet sets it; the applets rely on that to set the first PIN.
 - A registered package AID in place of the placeholder.
 - How an applet takes the library in: as a library package of its own on the
   card, or compiled into the applet's package. The J3R180 loads and links the
   first way (library and test applet as two CAP files).
 - Build tool and the Java Card kit version to build against.
-- LMS: whether to store the leaves, and whether to add HSS.
+- LMS: whether to store the leaves.
 
 ## Licence
 

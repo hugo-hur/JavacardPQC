@@ -2,17 +2,22 @@
 // Copyright 2026 Hugo Hurskainen
 
 /*
- * Runs the PqcToken applet in the jCardSim card simulator and passes card
- * commands to it over standard input and output: the simulated card behind
+ * Runs the token applets in the jCardSim card simulator and passes card
+ * commands to them over standard input and output: the simulated card behind
  * the PKCS#11 module (token/pkcs11) when that is told to use the simulator.
- * One process is one card; its state is gone when the process ends.
+ * One process is one card; its state is gone when the process ends. The
+ * card's GlobalPlatform PIN comes from the stand-in in token/sim/gp.
  *
- * Protocol, one line each way, in hex:
- *   in:  "install <applet data>"   out: "ok", or "error <reason>"
- *   in:  "<command APDU>"          out: "<response data><status word>"
- * The applet data holds the PIN, so it comes in here, not on the command line.
+ * Protocol, one line each way:
+ *   in:  "install <applet> <applet data in hex>"   out: "ok", or "error <reason>"
+ *        <applet> is ec, mlkem or hss; each may be installed once
+ *   in:  "<command APDU in hex>"   out: "<response data><status word>" in hex
+ * Commands go to the selected applet; SELECT by AID chooses it, as on a card.
+ * The applet data may hold the PIN, so it comes in here, not on the command line.
  */
-import com.kestosystems.javacard.pqctoken.PqcToken;
+import com.kestosystems.javacard.ectoken.EcToken;
+import com.kestosystems.javacard.hsstoken.HssToken;
+import com.kestosystems.javacard.mlkemtoken.MlKemToken;
 import com.licel.jcardsim.smartcardio.CardSimulator;
 import com.licel.jcardsim.utils.AIDUtil;
 import java.io.BufferedReader;
@@ -21,14 +26,31 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+import java.util.Set;
 import javacard.framework.AID;
 import javax.smartcardio.CommandAPDU;
 import javax.smartcardio.ResponseAPDU;
 
 public final class TokenSimHost {
 
-    // Proprietary AID: F0, then "PQCTOKEN", then version 1.
-    private static final String AID_HEX = "F0505143544F4B454E01";
+    // Placeholder AIDs from the private range: F0, a name, then 01.
+    private static String aidOf(String applet) {
+        switch (applet) {
+            case "ec": return "F04543544F4B454E01";        // ECTOKEN
+            case "mlkem": return "F04D4C4B454D544F4B01";   // MLKEMTOK
+            case "hss": return "F0485353544F4B454E01";     // HSSTOKEN
+            default: throw new IllegalArgumentException("no applet " + applet);
+        }
+    }
+
+    private static Class<? extends javacard.framework.Applet> classOf(String applet) {
+        switch (applet) {
+            case "ec": return EcToken.class;
+            case "mlkem": return MlKemToken.class;
+            default: return HssToken.class;
+        }
+    }
 
     private static byte[] hex(String s) {
         if (s.length() % 2 != 0) {
@@ -55,8 +77,7 @@ public final class TokenSimHost {
         // jCardSim prints notes of its own on standard output; keep them off the protocol.
         System.setOut(new PrintStream(OutputStream.nullOutputStream(), false, StandardCharsets.US_ASCII));
         CardSimulator sim = new CardSimulator();
-        AID aid = AIDUtil.create(AID_HEX);
-        boolean installed = false;
+        Set<String> installed = new HashSet<>();
         String line;
         while ((line = in.readLine()) != null) {
             line = line.trim();
@@ -65,11 +86,13 @@ public final class TokenSimHost {
             }
             try {
                 if (line.startsWith("install ")) {
-                    if (installed) {
-                        throw new IllegalStateException("already installed");
+                    String[] w = line.split(" ");
+                    if (w.length != 3 || !installed.add(w[1])) {
+                        throw new IllegalStateException("bad or repeated install");
                     }
-                    byte[] a = hex(AID_HEX);
-                    byte[] data = hex(line.substring(8));
+                    AID aid = AIDUtil.create(aidOf(w[1]));
+                    byte[] a = hex(aidOf(w[1]));
+                    byte[] data = hex(w[2]);
                     // As a card hands it to install(): AID, control information,
                     // applet data, each with its length in front.
                     byte[] par = new byte[a.length + data.length + 3];
@@ -78,11 +101,9 @@ public final class TokenSimHost {
                     par[a.length + 1] = 0;
                     par[a.length + 2] = (byte) data.length;
                     System.arraycopy(data, 0, par, a.length + 3, data.length);
-                    sim.installApplet(aid, PqcToken.class, par, (short) 0, (byte) par.length);
-                    sim.selectApplet(aid);
-                    installed = true;
+                    sim.installApplet(aid, classOf(w[1]), par, (short) 0, (byte) par.length);
                     out.println("ok");
-                } else if (!installed) {
+                } else if (installed.isEmpty()) {
                     out.println("error not installed");
                 } else {
                     ResponseAPDU r = sim.transmitCommand(new CommandAPDU(hex(line)));

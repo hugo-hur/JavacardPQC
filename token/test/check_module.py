@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Hugo Hurskainen
-"""Drives the PqcToken PKCS#11 module end to end, the way any application would:
+"""Drives the token PKCS#11 module end to end, the way any application would:
 the module is loaded with ctypes, found through C_GetInterface, and talks to the
-PqcToken applet in jCardSim. Run by token/test/run_checks.sh.
+token applets (ML-KEM, P-384, HSS: one per algorithm, sharing the card's PIN)
+in jCardSim. Run by token/test/run_checks.sh.
 
 What is checked against something other than this project's own code:
   * HSS signatures, with the LMS verifier of model/run_checks.py, written from
@@ -11,9 +12,9 @@ What is checked against something other than this project's own code:
   * ML-KEM-1024 decapsulation, against an encapsulation by OpenSSL 3.5;
   * P-384 key agreement, against OpenSSL.
 
-  python3 token/test/check_module.py <module.so>
-with PQCTOKEN_SIM_CLASSPATH and PQCTOKEN_SIM_INSTALL set (the script sets the
-install data itself if it is missing).
+  python3 token/test/check_module.py <module.so>            all three applets
+  python3 token/test/check_module.py <module.so> --ec-only  the P-384 one, no PIN
+with PQCTOKEN_SIM_CLASSPATH set (the script sets PQCTOKEN_SIM_INSTALL itself).
 """
 import ctypes as C
 import os
@@ -29,8 +30,12 @@ from run_checks import lms_verify  # noqa: E402
 
 PIN = b"4711"
 HEIGHT, WIDTH, UNWRAPS = 5, 4, 3
-os.environ.setdefault("PQCTOKEN_SIM_INSTALL",
-                      bytes([HEIGHT, WIDTH, UNWRAPS >> 8, UNWRAPS & 0xff, len(PIN)]).hex() + PIN.hex())
+EC_ONLY = "--ec-only" in sys.argv[2:]
+# The ML-KEM applet is installed first and sets the card's PIN; the others use it.
+os.environ["PQCTOKEN_SIM_INSTALL"] = "ec:00" if EC_ONLY else ",".join((
+    "mlkem:" + bytes([UNWRAPS >> 8, UNWRAPS & 0xff, len(PIN)]).hex() + PIN.hex(),
+    "ec:00",
+    "hss:" + bytes([HEIGHT, WIDTH, 0]).hex()))
 
 # ---- the parts of pqc_pkcs11.h this test needs ------------------------------------
 
@@ -197,7 +202,32 @@ def openssl(*args):
 
 # ---- the test --------------------------------------------------------------------
 
+def ec_only():
+    """A card with only the P-384 applet, and no PIN set on it."""
+    m = Module(sys.argv[1])
+    check("C_Initialize", m.C_Initialize(C.c_void_p()) == 0)
+    mechs = (ULONG * 16)()
+    n = ULONG(16)
+    check("only the P-384 mechanisms", m.C_GetMechanismList(ul(0), mechs, C.byref(n)) == 0 and
+          sorted(mechs[:n.value]) == sorted(K[x] for x in ("CKM_EC_KEY_PAIR_GEN", "CKM_ECDH1_DERIVE")))
+    mi = MechanismInfo()
+    check("no ML-KEM here", m.C_GetMechanismInfo(ul(0), ul(K["CKM_ML_KEM"]), C.byref(mi)) ==
+          K["CKR_MECHANISM_INVALID"])
+    s = ULONG()
+    assert m.C_OpenSession(ul(0), ul(K["CKF_SERIAL_SESSION"] | K["CKF_RW_SESSION"]), C.c_void_p(), C.c_void_p(),
+                           C.byref(s)) == 0
+    pin = C.create_string_buffer(PIN, len(PIN))
+    check("a card without a PIN says so", m.C_Login(ul(s.value), ul(K["CKU_USER"]), pin, ul(len(PIN))) ==
+          K["CKR_USER_PIN_NOT_INITIALIZED"])
+    check("no objects", find(m, s.value) == [])
+    check("C_Finalize", m.C_Finalize(C.c_void_p()) == 0)
+    print(f"{checks} checks through the PKCS#11 module (P-384 applet alone), {failures} failed")
+    return 1 if failures else 0
+
+
 def main():
+    if EC_ONLY:
+        return ec_only()
     m = Module(sys.argv[1])
     tmp = tempfile.mkdtemp()
     check("C_GetInterface gives the 3.2 table", m.version == (3, 2) and m.interface.name == b"PKCS 11")
@@ -309,6 +339,8 @@ def main():
     check("only HSS signs", m.C_SignInit(ul(s), C.byref(mech), ul(kem_priv)) == K["CKR_KEY_TYPE_INCONSISTENT"])
     rv, left = get_attr(m, s, hss_priv, K["CKA_HSS_KEYS_REMAINING"])
     check("29 signatures left", int.from_bytes(left, sys.byteorder) == 29)
+    check("key IDs: ML-KEM 1, P-384 2, HSS 3",
+          [get_attr(m, s, h, K["CKA_ID"])[1] for h in (kem_priv, ec_priv, hss_priv)] == [b"\1", b"\2", b"\3"])
 
     # ML-KEM-1024: OpenSSL encapsulates to the card's key, the card decapsulates
     oid_mlkem1024 = der(0x06, bytes.fromhex("608648016503040403"))

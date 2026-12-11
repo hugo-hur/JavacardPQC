@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hugo Hurskainen
 
-// token_card.hpp - the PqcToken applet's commands (token/applet), as C++ calls.
+// token_card.hpp - the token applets' commands, as C++ calls: one applet per
+// algorithm (token/ec, token/mlkem, token/hss), any of them on one card, all
+// sharing the card's GlobalPlatform PIN.
 //
 // A Transport carries one command APDU to the card and brings back the answer.
 // Today there is one: the jCardSim simulator, started as a child process
@@ -49,13 +51,21 @@ namespace pqctoken
         virtual Bytes Transmit(std::span<const std::uint8_t> apdu) = 0;
     };
 
-    // The applet in jCardSim, in a child process: `java -cp <classpath>
-    // TokenSimHost`, then the install line with `install_data` (the applet's
-    // install parameters, PIN included; they go over the pipe, not the command line).
+    // One applet to install in the simulator: "ec", "mlkem" or "hss", and its
+    // install parameters (perhaps with the PIN).
+    struct SimInstall
+    {
+        std::string applet;
+        Bytes data;
+    };
+
+    // The applets in jCardSim, in a child process: `java -cp <classpath>
+    // TokenSimHost`, then one install line each (the install parameters go over
+    // the pipe, not the command line).
     class SimTransport final : public Transport
     {
     public:
-        SimTransport(const std::string &java, const std::string &classpath, std::span<const std::uint8_t> install_data);
+        SimTransport(const std::string &java, const std::string &classpath, std::span<const SimInstall> installs);
         ~SimTransport() override;
         SimTransport(const SimTransport &) = delete;
         SimTransport &operator=(const SimTransport &) = delete;
@@ -68,18 +78,32 @@ namespace pqctoken
         std::string pending_;
     };
 
+    enum class Applet
+    {
+        MlKem,
+        Ec,
+        Hss
+    };
+
     struct TokenInfo
     {
-        bool has_hss = false;
+        // The applets on the card.
+        bool mlkem_applet = false;
+        bool ec_applet = false;
+        bool hss_applet = false;
+        // Their keys, once made.
         bool has_mlkem = false;
         bool has_ec = false;
+        bool has_hss = false;
+        // The card's PIN, shared by the applets.
         bool pin_verified = false;
         unsigned pin_tries = 0;
+        unsigned decapsulations_left = 0;
+        unsigned mlkem_kept = 0;      // polynomials the ML-KEM applet keeps, 0 to 4 (speed only)
         unsigned lms_height = 0;      // 5 or 10
         unsigned winternitz = 0;      // 4 or 8
         unsigned next_signature = 0;
         unsigned signatures = 0;      // 2^height
-        unsigned decapsulations_left = 0;
     };
 
     inline constexpr std::size_t kHssPublicKeySize = 60;
@@ -88,7 +112,7 @@ namespace pqctoken
     inline constexpr std::size_t kMlKemSecretSize = 32;
     inline constexpr std::size_t kEcPointSize = 97;  // uncompressed P-384 point
     inline constexpr std::size_t kEcSecretSize = 48; // its X coordinate
-    inline constexpr std::size_t kMaxMessage = 2048; // the applet's input buffer
+    inline constexpr std::size_t kMaxMessage = 2048; // the HSS applet's input buffer
 
     // Bytes of an HSS signature from this token: u32 0, then the LMS signature.
     std::size_t HssSignatureSize(const TokenInfo &info);
@@ -96,8 +120,10 @@ namespace pqctoken
     class TokenCard
     {
     public:
+        // Finds the token applets on the card; throws if there are none.
         explicit TokenCard(std::unique_ptr<Transport> transport);
 
+        bool Has(Applet a) const; // whether the card has that applet
         TokenInfo Info();
         void VerifyPin(std::span<const std::uint8_t> pin);
         void Logout();
@@ -115,11 +141,16 @@ namespace pqctoken
         Bytes EcAgree(std::span<const std::uint8_t> point);
 
     private:
-        Bytes Command(std::uint8_t ins, std::uint16_t p1p2, std::span<const std::uint8_t> data, bool want_answer);
-        Bytes ReadOutput(std::span<const std::uint8_t> length_answer);
-        void WriteInput(std::span<const std::uint8_t> bytes);
+        Applet AnyApplet() const; // for the PIN, which every applet shares
+        void Select(Applet a);
+        Bytes Command(Applet a, std::uint8_t ins, std::uint16_t p1p2, std::span<const std::uint8_t> data,
+                      bool want_answer);
+        Bytes ReadOutput(Applet a, std::span<const std::uint8_t> length_answer);
+        void WriteInput(Applet a, std::span<const std::uint8_t> bytes, std::size_t max);
 
         std::unique_ptr<Transport> transport_;
+        bool present_[3] = {};
+        int selected_ = -1;
     };
 
 } // namespace pqctoken

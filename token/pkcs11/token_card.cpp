@@ -66,7 +66,7 @@ namespace pqctoken
     // ── the simulator in a child process ─────────────────────────────────────────
 
     SimTransport::SimTransport(const std::string &java, const std::string &classpath,
-                               std::span<const std::uint8_t> install_data)
+                               std::span<const SimInstall> installs)
     {
         // One socket pair for both directions; MSG_NOSIGNAL keeps a dead
         // simulator from raising SIGPIPE in the application that loaded us.
@@ -90,9 +90,12 @@ namespace pqctoken
         }
         ::close(sv[1]);
         fd_ = sv[0];
-        const std::string answer = Line("install " + Hex(install_data));
-        if (answer != "ok")
-            throw TransportError("simulator: install refused (" + answer + ")");
+        for (const SimInstall &i : installs)
+        {
+            const std::string answer = Line("install " + i.applet + " " + Hex(i.data));
+            if (answer != "ok")
+                throw TransportError("simulator: install of " + i.applet + " refused (" + answer + ")");
+        }
     }
 
     SimTransport::~SimTransport()
@@ -156,15 +159,78 @@ namespace pqctoken
         return 4 + 4 + 4 + 32 * (p + 1) + 4 + 32 * static_cast<std::size_t>(info.lms_height);
     }
 
+    namespace
+    {
+        // Placeholder AIDs from the private range: F0, a name, then 01. In the
+        // order of enum class Applet.
+        const Bytes kAids[3] = {
+            {0xF0, 'M', 'L', 'K', 'E', 'M', 'T', 'O', 'K', 0x01}, // MlKemToken
+            {0xF0, 'E', 'C', 'T', 'O', 'K', 'E', 'N', 0x01},      // EcToken
+            {0xF0, 'H', 'S', 'S', 'T', 'O', 'K', 'E', 'N', 0x01}, // HssToken
+        };
+    } // namespace
+
     TokenCard::TokenCard(std::unique_ptr<Transport> transport) : transport_(std::move(transport))
     {
         if (!transport_)
             throw TransportError("a token needs a transport");
+        for (int a = 0; a < 3; ++a)
+        {
+            Bytes apdu{0x00, 0xA4, 0x04, 0x00, static_cast<std::uint8_t>(kAids[a].size())};
+            apdu.insert(apdu.end(), kAids[a].begin(), kAids[a].end());
+            const Bytes answer = transport_->Transmit(apdu);
+            if (answer.size() < 2)
+                throw TransportError("card: answer without a status word");
+            if (U16(answer, answer.size() - 2) == 0x9000)
+            {
+                present_[a] = true;
+                selected_ = a;
+            }
+            else
+            {
+                // Not there. A card says 6A82, jCardSim 6999; but a SELECT for an
+                // applet a card does not have goes to the applet selected before,
+                // which may answer anything. That one stays selected, so we no
+                // longer know which it is.
+                selected_ = -1;
+            }
+        }
+        if (!present_[0] && !present_[1] && !present_[2])
+            throw TransportError("card: no token applet");
     }
 
-    Bytes TokenCard::Command(std::uint8_t ins, std::uint16_t p1p2, std::span<const std::uint8_t> data,
+    bool TokenCard::Has(Applet a) const { return present_[static_cast<int>(a)]; }
+
+    Applet TokenCard::AnyApplet() const
+    {
+        if (selected_ >= 0)
+            return static_cast<Applet>(selected_);
+        for (int a = 0; a < 3; ++a)
+            if (present_[a])
+                return static_cast<Applet>(a);
+        throw TransportError("card: no token applet");
+    }
+
+    void TokenCard::Select(Applet a)
+    {
+        const int i = static_cast<int>(a);
+        if (!present_[i])
+            throw CardRefused(0x6A82); // the card has no such applet
+        if (selected_ == i)
+            return;
+        Bytes apdu{0x00, 0xA4, 0x04, 0x00, static_cast<std::uint8_t>(kAids[i].size())};
+        apdu.insert(apdu.end(), kAids[i].begin(), kAids[i].end());
+        selected_ = -1;
+        const Bytes answer = transport_->Transmit(apdu);
+        if (answer.size() < 2 || U16(answer, answer.size() - 2) != 0x9000)
+            throw TransportError("card: an applet it had cannot be selected");
+        selected_ = i;
+    }
+
+    Bytes TokenCard::Command(Applet a, std::uint8_t ins, std::uint16_t p1p2, std::span<const std::uint8_t> data,
                              bool want_answer)
     {
+        Select(a);
         if (data.size() > 255)
             throw std::logic_error("command data longer than one short APDU");
         Bytes apdu{0x80, ins, static_cast<std::uint8_t>(p1p2 >> 8), static_cast<std::uint8_t>(p1p2 & 0xff)};
@@ -185,7 +251,7 @@ namespace pqctoken
         return answer;
     }
 
-    Bytes TokenCard::ReadOutput(std::span<const std::uint8_t> length_answer)
+    Bytes TokenCard::ReadOutput(Applet a, std::span<const std::uint8_t> length_answer)
     {
         if (length_answer.size() != 2)
             throw TransportError("card: malformed length");
@@ -194,7 +260,7 @@ namespace pqctoken
         out.reserve(total);
         while (out.size() < total)
         {
-            const Bytes part = Command(kInsRead, static_cast<std::uint16_t>(out.size()), {}, true);
+            const Bytes part = Command(a, kInsRead, static_cast<std::uint16_t>(out.size()), {}, true);
             if (part.empty() || part.size() > total - out.size())
                 throw TransportError("card: malformed output");
             out.insert(out.end(), part.begin(), part.end());
@@ -202,36 +268,64 @@ namespace pqctoken
         return out;
     }
 
-    void TokenCard::WriteInput(std::span<const std::uint8_t> bytes)
+    void TokenCard::WriteInput(Applet a, std::span<const std::uint8_t> bytes, std::size_t max)
     {
-        if (bytes.size() > kMaxMessage)
+        if (bytes.size() > max)
             throw std::length_error("more input than the card's buffer holds");
         // Offset 0 starts the buffer again, so an empty input is one empty piece.
         std::size_t off = 0;
         do
         {
             const std::size_t n = std::min(kPiece, bytes.size() - off);
-            Command(kInsWrite, static_cast<std::uint16_t>(off), bytes.subspan(off, n), false);
+            Command(a, kInsWrite, static_cast<std::uint16_t>(off), bytes.subspan(off, n), false);
             off += n;
         } while (off < bytes.size());
     }
 
+    // Every applet's INFO starts u8 version 1, u8 flags (1 key made, 2 PIN
+    // verified), u8 PIN tries left; the PIN is the card's, the same in all.
     TokenInfo TokenCard::Info()
     {
-        const Bytes a = Command(kInsInfo, 0, {}, true);
-        if (a.size() != 11 || a[0] != 1)
-            throw TransportError("card: not a PqcToken of version 1");
         TokenInfo i;
-        i.has_hss = a[1] & 1;
-        i.has_mlkem = a[1] & 2;
-        i.has_ec = a[1] & 4;
-        i.pin_verified = a[1] & 8;
-        i.pin_tries = a[2];
-        i.lms_height = a[3];
-        i.winternitz = a[4];
-        i.next_signature = U16(a, 5);
-        i.signatures = U16(a, 7);
-        i.decapsulations_left = U16(a, 9);
+        i.mlkem_applet = Has(Applet::MlKem);
+        i.ec_applet = Has(Applet::Ec);
+        i.hss_applet = Has(Applet::Hss);
+        auto info = [&](Applet app, std::size_t size)
+        {
+            const Bytes a = Command(app, kInsInfo, 0, {}, true);
+            if (a.size() != size || a[0] != 1)
+                throw TransportError("card: a token applet of an unknown version");
+            i.pin_verified = a[1] & 2;
+            i.pin_tries = a[2];
+            return a;
+        };
+        // The selected applet first, so that INFO costs no SELECT when one is enough.
+        bool done[3] = {};
+        for (Applet app : {AnyApplet(), Applet::MlKem, Applet::Ec, Applet::Hss})
+        {
+            const int k = static_cast<int>(app);
+            if (!Has(app) || done[k])
+                continue;
+            done[k] = true;
+            if (app == Applet::MlKem)
+            {
+                const Bytes a = info(app, 6);
+                i.has_mlkem = a[1] & 1;
+                i.decapsulations_left = U16(a, 3);
+                i.mlkem_kept = a[5];
+            }
+            else if (app == Applet::Ec)
+                i.has_ec = info(app, 3)[1] & 1;
+            else
+            {
+                const Bytes a = info(app, 9);
+                i.has_hss = a[1] & 1;
+                i.lms_height = a[3];
+                i.winternitz = a[4];
+                i.next_signature = U16(a, 5);
+                i.signatures = U16(a, 7);
+            }
+        }
         return i;
     }
 
@@ -239,16 +333,16 @@ namespace pqctoken
     {
         if (pin.size() > 255)
             throw CardRefused(0x63C0);
-        Command(kInsVerifyPin, 0, pin, false);
+        Command(AnyApplet(), kInsVerifyPin, 0, pin, false);
     }
 
-    void TokenCard::Logout() { Command(kInsLogout, 0, {}, false); }
+    void TokenCard::Logout() { Command(AnyApplet(), kInsLogout, 0, {}, false); }
 
     void TokenCard::GenerateHss()
     {
         for (;;)
         {
-            const Bytes a = Command(kInsHssGenerateStep, 0, {}, true);
+            const Bytes a = Command(Applet::Hss, kInsHssGenerateStep, 0, {}, true);
             if (a.size() != 4 || U16(a, 2) == 0 || U16(a, 0) > U16(a, 2))
                 throw TransportError("card: malformed key generation answer");
             if (U16(a, 0) == U16(a, 2))
@@ -258,7 +352,7 @@ namespace pqctoken
 
     Bytes TokenCard::HssPublicKey()
     {
-        Bytes a = Command(kInsHssPublicKey, 0, {}, true);
+        Bytes a = Command(Applet::Hss, kInsHssPublicKey, 0, {}, true);
         if (a.size() != kHssPublicKeySize)
             throw TransportError("card: malformed HSS public key");
         return a;
@@ -266,15 +360,15 @@ namespace pqctoken
 
     Bytes TokenCard::HssSign(std::span<const std::uint8_t> message)
     {
-        WriteInput(message);
-        return ReadOutput(Command(kInsHssSign, 0, {}, true));
+        WriteInput(Applet::Hss, message, kMaxMessage);
+        return ReadOutput(Applet::Hss, Command(Applet::Hss, kInsHssSign, 0, {}, true));
     }
 
-    void TokenCard::GenerateMlKem() { Command(kInsMlKemGenerate, 0, {}, false); }
+    void TokenCard::GenerateMlKem() { Command(Applet::MlKem, kInsMlKemGenerate, 0, {}, false); }
 
     Bytes TokenCard::MlKemPublicKey()
     {
-        Bytes a = ReadOutput(Command(kInsMlKemPublicKey, 0, {}, true));
+        Bytes a = ReadOutput(Applet::MlKem, Command(Applet::MlKem, kInsMlKemPublicKey, 0, {}, true));
         if (a.size() != kMlKemPublicKeySize)
             throw TransportError("card: malformed ML-KEM public key");
         return a;
@@ -282,18 +376,18 @@ namespace pqctoken
 
     Bytes TokenCard::MlKemDecapsulate(std::span<const std::uint8_t> ciphertext)
     {
-        WriteInput(ciphertext);
-        Bytes a = Command(kInsMlKemDecapsulate, 0, {}, true);
+        WriteInput(Applet::MlKem, ciphertext, kMlKemCiphertextSize);
+        Bytes a = Command(Applet::MlKem, kInsMlKemDecapsulate, 0, {}, true);
         if (a.size() != kMlKemSecretSize)
             throw TransportError("card: malformed ML-KEM secret");
         return a;
     }
 
-    void TokenCard::GenerateEc() { Command(kInsEcGenerate, 0, {}, false); }
+    void TokenCard::GenerateEc() { Command(Applet::Ec, kInsEcGenerate, 0, {}, false); }
 
     Bytes TokenCard::EcPublicKey()
     {
-        Bytes a = Command(kInsEcPublicKey, 0, {}, true);
+        Bytes a = Command(Applet::Ec, kInsEcPublicKey, 0, {}, true);
         if (a.size() != kEcPointSize || a[0] != 0x04)
             throw TransportError("card: malformed P-384 public key");
         return a;
@@ -301,7 +395,7 @@ namespace pqctoken
 
     Bytes TokenCard::EcAgree(std::span<const std::uint8_t> point)
     {
-        Bytes a = Command(kInsEcdh, 0, point, true);
+        Bytes a = Command(Applet::Ec, kInsEcdh, 0, point, true);
         if (a.size() != kEcSecretSize)
             throw TransportError("card: malformed P-384 secret");
         return a;

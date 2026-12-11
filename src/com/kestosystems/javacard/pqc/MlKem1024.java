@@ -62,6 +62,8 @@ public final class MlKem1024 {
      * BYTE_WORK_LEN keep one of them.
      */
     public static final short BYTE_WORK_KEEP_LEN = 1792;
+    /** Bytes of byte work array that keep one polynomial. */
+    public static final short BYTE_WORK_PER_KEPT = 384;
 
     private static final short Q = 3329;
     private static final short HALF_Q = 1664;
@@ -102,9 +104,9 @@ public final class MlKem1024 {
         t = byteWork;
         short room = (short) ((short) byteWork.length - BYTE_WORK_LEN);
         short n = 0;
-        while (n < K && room >= 384) {
+        while (n < K && room >= BYTE_WORK_PER_KEPT) {
             n++;
-            room = (short) (room - 384);
+            room = (short) (room - BYTE_WORK_PER_KEPT);
         }
         kept = n;
         zetas = new short[128];
@@ -125,6 +127,11 @@ public final class MlKem1024 {
             zetas[i] = polyWork[r];
             gammas[i] = polyWork[(short) ((short) (2 * r) + 1)];
         }
+    }
+
+    /** How many polynomials of the vector of an encryption the work array keeps, 0 to 4. */
+    public short kept() {
+        return kept;
     }
 
     // ---- arithmetic modulo Q -------------------------------------------------
