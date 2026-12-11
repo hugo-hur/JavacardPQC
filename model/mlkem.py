@@ -3,9 +3,10 @@
 
 """Model of src/.../MlKem1024.java (FIPS 203, ML-KEM-1024).
 
-Same steps, same buffers, and every intermediate value is checked to fit a
-signed 16-bit short, because the card code has no 32-bit integers.
-Checked against OpenSSL by run_checks.py.
+Same steps, same buffers. Every intermediate value is checked to fit a signed
+16-bit short, except in mul, which uses 32-bit int as the card code does, and
+there each is checked to fit a signed 32-bit int. Checked against OpenSSL by
+run_checks.py.
 """
 from keccak import Keccak
 
@@ -31,40 +32,20 @@ def s(x):
     return x
 
 
-def center(a):
-    """a in [0, Q) as the same value modulo Q in [-HALF_Q, HALF_Q]."""
-    return s(a - (Q & s(s(HALF_Q - a) >> 15)))
-
-
-def fold(x):
-    """Any short as the same value modulo Q in [-1534, 5629]: 4096 = 767 mod Q."""
-    x = s(s(s(x >> 12) * 767) + (x & 0xFFF))
-    return s(s(s(x >> 12) * 767) + (x & 0xFFF))
-
-
-def reduce(x):
-    """Any short mod Q, in [0, Q), with masks instead of branches."""
-    x = fold(x)
-    x = s(x + (Q & s(x >> 15)))
-    x = s(x - Q)
-    return s(x + (Q & s(x >> 15)))
-
-
-def reduce_centered(x):
-    """Any short mod Q, in [-HALF_Q, HALF_Q]."""
-    x = fold(x)
-    x = s(x - (Q & s(s(HALF_Q - x) >> 15)))
-    return s(x - (Q & s(s(HALF_Q - x) >> 15)))
+def i32(x):
+    """A value that the card holds in an int."""
+    assert -2**31 <= x < 2**31, x
+    return x
 
 
 def mul(a, b):
-    """a * b mod Q for a, b in [0, Q), with 16-bit intermediates only."""
-    a = center(a)
-    r = reduce_centered(s(a * (b >> 8)))
-    r = reduce_centered(s(r << 4))
-    r = reduce_centered(s(r + s(a * ((b >> 4) & 15))))
-    r = reduce_centered(s(r << 4))
-    return reduce(s(r + s(a * (b & 15))))
+    """a * b mod Q for a, b in [0, Q), in 32-bit int: a Barrett estimate
+    ((x >>> 8) * 20158) >>> 18 with 20158 = floor(2^26 / Q) leaves the
+    remainder in [0, 1.21 Q), and one masked subtraction ends it."""
+    x = i32(a * b)
+    r = i32(x - i32(i32(i32(x >> 8) * 20158) >> 18) * Q)
+    r = i32(r - Q)
+    return s(r + (Q & (r >> 31)))
 
 
 def add(a, b):
@@ -100,9 +81,9 @@ def decompress(y, d):
 class MlKem1024:
     def __init__(self, keccak, w, t):
         self.kc = keccak
-        self.w = w          # 768 shorts: three polynomials; 1792: seven
+        self.w = w          # 768 shorts: three polynomials; each 256 more keep one, up to 1792
         assert len(w) >= POLY_WORK_LEN
-        self.keep = len(w) >= POLY_WORK_KEEP_LEN    # room to keep the vector of an encryption
+        self.kept = min(K, (len(w) - POLY_WORK_LEN) >> 8)   # polynomials of the encryption vector kept
         self.t = t          # 256 bytes
         self.zetas = [0] * 128
         self.gammas = [0] * 128
@@ -279,7 +260,7 @@ class MlKem1024:
     # ---- ML-KEM ------------------------------------------------------------
     def wipe(self):
         """Clear the work arrays and the Keccak state, as the card code does after each call."""
-        for i in range(POLY_WORK_KEEP_LEN if self.keep else POLY_WORK_LEN):
+        for i in range(POLY_WORK_LEN + 256 * self.kept):
             self.w[i] = 0
         for i in range(len(self.t)):
             self.t[i] = 0
@@ -323,7 +304,7 @@ class MlKem1024:
     def vector(self, j):
         """Where polynomial j of the encryption vector is, in the NTT domain.
         Kept from the start of encrypt, or else built now in PB."""
-        if self.keep:
+        if j < self.kept:
             return PY + 256 * j
         self.cbd2(PB, self.t, T_R, j)
         self.ntt(PB)
@@ -333,10 +314,9 @@ class MlKem1024:
         """K-PKE.Encrypt with the randomness at t[T_R]. Returns 0 if written or equal."""
         t, w = self.t, self.w
         diff = 0
-        if self.keep:
-            for j in range(K):
-                self.cbd2(PY + 256 * j, t, T_R, j)
-                self.ntt(PY + 256 * j)
+        for j in range(self.kept):
+            self.cbd2(PY + 256 * j, t, T_R, j)
+            self.ntt(PY + 256 * j)
         for i in range(K):
             self.zero(PC)
             for j in range(K):

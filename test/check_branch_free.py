@@ -3,9 +3,8 @@
 # Copyright 2026 Hugo Hurskainen
 """Reads the compiled MlKem1024 class with javap and checks, on the bytecode:
 
-- the arithmetic modulo Q (center, fold, reduce, reduceCentered, mul, add,
-  sub) has no jump of any kind, so it runs the same instructions for every
-  value;
+- the arithmetic modulo Q (mul, add, sub) has no jump of any kind, so it
+  runs the same instructions for every value;
 - compress has exactly one conditional jump: its loop over d, which is public;
 - no method of the class divides or takes a remainder.
 
@@ -20,7 +19,7 @@ import subprocess
 import sys
 
 CLASS = sys.argv[1] if len(sys.argv) > 1 else "build/classes/com/kestosystems/javacard/pqc/MlKem1024.class"
-STRAIGHT = ["center", "fold", "reduce", "reduceCentered", "mul", "add", "sub"]
+STRAIGHT = ["mul", "add", "sub"]
 JUMP = re.compile(r"^\s*\d+: (if\w*|goto\w*|tableswitch|lookupswitch|jsr\w*)\b")
 CONDITIONAL = re.compile(r"^\s*\d+: if\w*\b")
 DIVIDE = re.compile(r"^\s*\d+: [ilfd](div|rem)\b")

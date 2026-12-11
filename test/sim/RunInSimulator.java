@@ -71,7 +71,7 @@ public final class RunInSimulator {
     private static final class Card {
         private final CardSimulator sim = new CardSimulator();
 
-        Card(int kemLarge, int lmsHeight, int lmsWidth) {
+        Card(int kemKeep, int lmsHeight, int lmsWidth) {
             AID aid = AIDUtil.create(AID_HEX);
             byte[] a = hex(AID_HEX);
             // As a card hands it to install(): AID, control information, applet data,
@@ -81,7 +81,7 @@ public final class RunInSimulator {
             System.arraycopy(a, 0, par, 1, a.length);
             par[a.length + 1] = 0;
             par[a.length + 2] = 3;
-            par[a.length + 3] = (byte) kemLarge;
+            par[a.length + 3] = (byte) kemKeep;
             par[a.length + 4] = (byte) lmsHeight;
             par[a.length + 5] = (byte) lmsWidth;
             sim.installApplet(aid, TestApplet.class, par, (short) 0, (byte) par.length);
@@ -220,7 +220,8 @@ public final class RunInSimulator {
 
     public static void main(String[] args) throws IOException {
         Card small = new Card(0, 5, 8);
-        Card large = new Card(1, 5, 8);
+        Card part = new Card(2, 5, 8);
+        Card large = new Card(4, 5, 8);
         int[] kinds = new int[4];
         int line = 0;
         try (BufferedReader in = Files.newBufferedReader(Paths.get(args[0]), StandardCharsets.US_ASCII)) {
@@ -235,6 +236,7 @@ public final class RunInSimulator {
                         break;
                     case "mlkem":
                         mlkem(small, f, line, "small work array");
+                        mlkem(part, f, line, "work array keeping two");
                         mlkem(large, f, line, "large work array");
                         kinds[1]++;
                         break;
@@ -265,7 +267,7 @@ public final class RunInSimulator {
         }
 
         System.out.println("keccak: " + kinds[0] + " cases, message and output over several commands");
-        System.out.println("ml-kem: " + kinds[1] + " key pairs, each with both sizes of work array");
+        System.out.println("ml-kem: " + kinds[1] + " key pairs, each with three sizes of work array (keeping 0, 2 and 4)");
         System.out.println("lms: " + kinds[2] + " keys, " + kinds[3] + " signatures");
         System.out.println(checks + " checks in the simulator, " + failures + " failed");
         if (failures != 0 || checks == 0) {

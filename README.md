@@ -7,41 +7,86 @@ knows about any particular applet or product.
 
 **The Java code compiles, computes the same values as the checked models on a
 PC and inside the jCardSim card simulator, and converts to a CAP file for a
-Java Card 3.0.5 card without 32-bit integers. It has never been run on a card.**
+Java Card 3.0.5 card with the optional 32-bit `int` type. Keccak and
+ML-KEM-1024 have run on one card, an NXP J3R180, with the same results as the
+models; see "On a card" below. LMS and PqcToken have not run on a card.**
+
+**The library needs 32-bit integers.** A card without `int` support refuses to
+load it. An earlier version used only `byte` and `short`; on the J3R180 it
+took 5 to 6 minutes per ML-KEM call, which was not usable, so it was dropped
+on 2026-12-11 (it is in the history up to commit `710ad3a`).
 
 Each algorithm has a Python model that does the same steps on the same arrays,
-with the same 16-bit limits. The models are checked against outside references
-(table below). The Java files are line-by-line counterparts of the models, and
-`test/run_jvm_checks.sh` runs the Java on a PC and compares: 706 checks over
-60 hash cases, 3 ML-KEM key pairs with each size of work array, and 3 LMS keys
-with 71 signatures, one of them the RFC 8554 key of height 10. The ML-KEM
-arithmetic modulo Q is checked for every input it can get (every pair for
-multiplication), and `test/check_branch_free.py` checks on the bytecode that
-it has no jumps and that nothing in MlKem1024 divides.
+with the card's limits: values fit a 16-bit `short`, and the ML-KEM
+multiplication fits a 32-bit `int`. The models are checked against outside
+references (table below). The Java files are line-by-line counterparts of the
+models, with one exception: Keccak's permutation is written out round by round
+on `int` variables by `gen/make_keccak_permute.py` and is checked through its
+output. `test/run_jvm_checks.sh` runs the Java on a PC and compares:
+802 checks over 60 hash cases, 3 ML-KEM key pairs with four sizes of
+work array, and LMS keys with their signatures (the RFC 8554 key of height 10
+with `--slow`). The ML-KEM arithmetic modulo Q is checked for every input it
+can get (every pair for multiplication), and `test/check_branch_free.py`
+checks on the bytecode that it has no jumps and that nothing in MlKem1024
+divides.
 
 `ant cap` runs Oracle's converter and its verifier on the library, for Java
-Card 3.0.5 and with 32-bit integers switched off: 0 errors. The CAP file's
-components for the card are about 6.9 KB, 5.2 KB of it code. That the
-converter does refuse 32-bit integers was checked with a scratch copy that
-used one.
+Card 3.0.5 with 32-bit integers allowed: 0 errors. Its card
+components are about 12.2 KB (without the Descriptor component), 11.4 KB
+of it code, most of that the written-out Keccak permutation.
 
 `test/run_sim_checks.sh` runs the library inside the jCardSim card simulator,
-through the commands of a test applet (`test/applet`): 1577 checks on the same
-test values as the PC run. Here the card's classes are the simulator's, with
-its SHA-256, its transient arrays and its command buffer; the hash state is
-carried from one command to the next, and LMS keys are built over several
-commands. `ant testcap` converts the test applet to a second CAP file that
-imports the library package: 0 errors, about 1.9 KB.
+through the commands of a test applet (`test/applet`): 1648 checks on
+the same test values as the PC run, with three sizes of ML-KEM work array.
+Here the card's classes are the simulator's, with its SHA-256, its transient
+arrays and its command buffer; the hash state is carried from one command to
+the next, and LMS keys are built over several commands. `ant testcap`
+converts the test applet to a second CAP file that imports the library
+package: 0 errors.
 
-What none of this shows: anything about a card. Its own SHA-256, its speed,
-its memory, and whether it loads the CAP files. The simulator runs ordinary
-class files, not a CAP file, so the CAP files have never been executed
-anywhere.
+The simulator runs ordinary class files, not a CAP file, and says nothing
+about a card's speed or memory. For what was seen on a card, see the next
+section.
+
+## On a card
+
+On 2026-12-11 the library and the test applet were loaded with
+GlobalPlatformPro v25.10.20 onto an NXP J3R180 (JCOP 4, Java Card 3.0.5),
+through an ACS ACR39U reader, as two packages: the card loads and links them.
+Every key, shared secret and ciphertext the card gave was compared with the
+Python model, and a damaged ciphertext gave the model's rejection secret.
+Times are per card command as the PC saw them, one run each:
+
+| | earlier byte/short version | `int` Keccak only | `int` library, keeping 0 | keeping 2 |
+|---|---|---|---|---|
+| One Keccak permutation | 3.1-3.4 s | 0.24 s | 0.24 s | |
+| ML-KEM key generation | 299 s | 59 s | 37.6 s | 37.7 s |
+| ML-KEM encapsulation | 347 s | 89 s | 45.6 s | 39.3 s |
+| ML-KEM decapsulation | 355 s | 98 s | 45.7 s | 39.4 s |
+| the same, damaged ciphertext | 355 s | 98 s | 45.6 s | 39.4 s |
+| ML-KEM key check | 0.4 s | 0.4 s | 0.4 s | |
+
+"Keeping" is how many polynomials of the encryption vector the ML-KEM work
+array has room for (see below). The byte-wise Keccak of the earlier version
+was most of its time: a key generation does 69 permutations, an encapsulation
+or decapsulation 86.
+
+**Memory.** The J3R180 has about 3.6 KB of transient memory for applets.
+With the test applet installed keeping no polynomials (Keccak 252 bytes, LMS
+121, ML-KEM 256 + 64 + 1536) it reported 1392 bytes free cleared on deselect
+and 1405 cleared on reset; keeping two (1024 bytes more) left 384 and 50.
+Keeping three or four did not install (status 6F00), whether the work array
+was to be cleared on deselect or on reset. An applet with less other
+transient memory than the test applet might keep three.
+
+Not measured: LMS on a card, and how the remaining time divides between
+arithmetic, Keccak and writes to persistent memory (the key and ciphertext
+buffers of the test applet are persistent and are written byte by byte).
 
 | Part | Java file | Model | What the model was checked against |
 |---|---|---|---|
 | SHA3-256, SHA3-512, SHAKE128, SHAKE256 | `Keccak.java` | `model/keccak.py` | Python's `hashlib`, 60 comparisons |
-| ML-KEM-1024 (FIPS 203): key generation, encapsulation, decapsulation | `MlKem1024.java` | `model/mlkem.py` | OpenSSL 3.5: both keys, encapsulation, decapsulation and the answer to a damaged ciphertext, with each of the two sizes of work array; and the two sizes against each other |
+| ML-KEM-1024 (FIPS 203): key generation, encapsulation, decapsulation | `MlKem1024.java` | `model/mlkem.py` | OpenSSL 3.5: both keys, encapsulation, decapsulation and the answer to a damaged ciphertext, with no polynomial kept and with all four; and all five sizes of work array against each other |
 | LMS (RFC 8554): key generation and signing, heights 5 and 10, W4 and W8 | `Lms.java` | `model/lms.py` | The public key of RFC 8554 Test Case 2 (height 10, W4), and a separate verifier written from the RFC |
 
 Run the model checks, and then the Java against the models, with:
@@ -180,6 +225,7 @@ curve (jCardSim does); any PKCS#11 application other than the test.
 
 ```
 src/com/kestosystems/javacard/pqc/   the library: Keccak, MlKem1024, Lms
+gen/make_keccak_permute.py           writes Keccak's permute() in src/
 model/                               the Python models, their checks, and the
                                      test values for the Java (make_vectors.py)
 test/jvm/                            runs the library on a PC against those values
@@ -202,7 +248,10 @@ build.xml                            converts the library (ant cap), the test
 
 - Java Card API only, so the code that runs in a simulator is the code that
   runs on a card. First target: Java Card 3.0.5 (NXP J3R180).
-- Only `byte` and `short`. No 32-bit integers, which are optional on a card.
+- 32-bit `int` only where it pays: Keccak's permutation and the ML-KEM
+  multiplication. Everything else is `byte` and `short`. Java Card 3.0.5 has
+  no transient `int` arrays, so `int` values live in local variables only;
+  `Keccak` keeps one small persistent table of round constants as `int`.
 - Memory is allocated in constructors only, so at installation. Working
   arrays are handed in by the caller, who decides what kind of memory they are.
   They should be transient (RAM).
@@ -230,8 +279,9 @@ build.xml                            converts the library (ant cap), the test
 
 - **Side channels: no secret branches, but no masking.** No branch, loop
   count, division or remainder depends on a secret value. The arithmetic
-  modulo Q chooses with masks instead of `if` and reduces without `%`, using
-  4096 = 767 mod Q; the bits of the message are taken and set without
+  modulo Q chooses with masks instead of `if` and reduces without `%`, with a
+  Barrett estimate `((x >>> 8) * 20158) >>> 18` and one masked subtraction
+  (checked for every pair below Q); the bits of the message are taken and set without
   branches; the ciphertext check and implicit rejection do not branch on the
   result. Rejection sampling branches only on the public matrix seed. The
   work arrays and the Keccak state are cleared at the end of each call.
@@ -239,42 +289,48 @@ build.xml                            converts the library (ant cap), the test
   analysis. The values still show in a trace, and an attacker who holds the
   card can train on a card of the same kind loaded with this public code. Not
   known: whether the card's interpreter takes the same time for one bytecode
-  whatever its operands are. No timing has been measured on a card.
+  whatever its operands are. On the J3R180 a decapsulation of a valid and of a
+  damaged ciphertext took the same time to 0.1 s (one run each); nothing
+  finer was measured.
 - The caller supplies the random bytes, so the functions are the "internal"
   ones of FIPS 203.
-- Working memory is three polynomials (768 shorts) and 256 bytes, plus 252
-  bytes for Keccak. To stay that small, the secret vector of an encryption is
-  built again for each of its five uses.
-- Handing in a short work array of 1792 shorts (`POLY_WORK_KEEP_LEN`, 2048
-  bytes more) makes encapsulation and decapsulation build that vector once and
-  keep it. The results are the same bytes. Counted in the model, per call:
+- Working memory is at least three polynomials (768 shorts, `POLY_WORK_LEN`)
+  and 256 bytes, plus 252 bytes for Keccak. At that size the secret vector of
+  an encryption, four polynomials, is built again for each of its five uses.
+- Each 256 shorts more of the short work array keep one of those four
+  polynomials, built once per call; 1792 shorts (`POLY_WORK_KEEP_LEN`) keep
+  all four. The results are the same bytes. Counted in the model, per call:
 
-  | | Multiplications, small | kept | Keccak permutations, small | kept |
-  |---|---|---|---|---|
-  | Encapsulation | 36480 | 22144 (39% fewer) | 86 | 70 (19% fewer) |
-  | Decapsulation | 43776 | 29440 (33% fewer) | 86 | 70 (19% fewer) |
+  | Polynomials kept | 0 | 1 | 2 | 3 | 4 |
+  |---|---|---|---|---|---|
+  | Work array, shorts | 768 | 1024 | 1280 | 1536 | 1792 |
+  | Encapsulation: multiplications | 36480 | 32896 | 29312 | 25728 | 22144 |
+  | Encapsulation: Keccak permutations | 86 | 82 | 78 | 74 | 70 |
+  | Decapsulation: multiplications | 43776 | 40192 | 36608 | 33024 | 29440 |
+  | Decapsulation: Keccak permutations | 86 | 82 | 78 | 74 | 70 |
 
-  These are counts of operations, not times. Speed on a card is not measured
-  and is expected to be slow in both modes. Key generation is the same in both.
-- The work arrays are not wiped after a call. They hold secret values (the
-  shared secret, the encryption randomness and, in the larger array, the
-  vector), so they should be transient arrays that only the applet can reach.
+  Key generation is the same at every size. On the J3R180 the test applet
+  could keep two (see "On a card").
+- The work arrays and the Keccak state are cleared at the end of each call,
+  but a call cut off by a card tear leaves them as they were. They hold secret
+  values (the shared secret, the encryption randomness, the kept polynomials),
+  so they should be transient arrays that only the applet can reach: the card
+  clears those on deselect or reset.
 
 ## Open
 
-- Load the CAP files onto a card and run the test applet there. Nothing here
-  has run on a card. First things to measure: time per LMS pair and per
-  signature, time of the three ML-KEM calls, and whether the large ML-KEM work
-  array can be allocated at all.
+- On a card, still to measure: time per LMS pair and per signature, and
+  PqcToken.
+- ML-KEM on the J3R180 still takes about 39 s per decapsulation. Ideas not
+  tried: `mul` written into the NTT loops; packing into RAM and copying out
+  once; keeping the encryption vector packed (12 bits a value) so that all
+  four polynomials fit.
 - A registered package AID in place of the placeholder.
-- Speed and memory on a real card.
 - How an applet takes the library in: as a library package of its own on the
-  card, or compiled into the applet's package. The converter accepts the first
-  way (the test applet imports the library package); whether a card loads and
-  links the two CAP files is not tested.
+  card, or compiled into the applet's package. The J3R180 loads and links the
+  first way (library and test applet as two CAP files).
 - Build tool and the Java Card kit version to build against.
 - LMS: whether to store the leaves, and whether to add HSS.
-- A faster variant for cards that do have 32-bit integers.
 
 ## Licence
 

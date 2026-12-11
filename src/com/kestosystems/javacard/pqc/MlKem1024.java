@@ -6,11 +6,11 @@
  * decapsulation, in their "internal" forms. The caller supplies the random
  * bytes (d, z and m), for example from javacard.security.RandomData.
  *
- * STATUS: compiles, and on a PC it gives the same keys, ciphertexts and
- * secrets as model/mlkem.py, which agrees with OpenSSL
- * (test/run_jvm_checks.sh). The Java Card converter accepts it for a 3.0.5
- * card without 32-bit integers (ant cap). It runs in the jCardSim simulator
- * (test/run_sim_checks.sh). Never run on a card.
+ * STATUS: on a PC it gives the same keys, ciphertexts and secrets as
+ * model/mlkem.py, which agrees with OpenSSL (test/run_jvm_checks.sh), and the
+ * same in the jCardSim simulator (test/run_sim_checks.sh). On an NXP J3R180,
+ * with the small work array, it gave the model's results; key generation
+ * took 37.6 s, encapsulation 45.6 s and decapsulation 45.7 s (2026-12-11).
  *
  * SIDE CHANNELS. No branch, loop count, division or remainder depends on a
  * secret value: the arithmetic modulo Q chooses with masks, the bits of the
@@ -20,19 +20,22 @@
  * at the end of each call. NOT DONE: masking or shuffling against power and
  * electromagnetic analysis, so the values themselves still show in a trace.
  * Whether the card's interpreter takes equal time for every value of one
- * bytecode is not known, and no timing has been measured on a card.
+ * bytecode is not known. On the J3R180 a valid and a damaged ciphertext took
+ * the same time to decapsulate to 0.1 s; nothing finer was measured.
  *
- * Only byte and short are used, so the code needs no 32-bit integer support.
- * Working memory is three polynomials (768 shorts) and 256 bytes, plus the
+ * Needs a card with the optional 32-bit int type: mul uses it; everything
+ * else is byte and short. Working memory is three polynomials (768 shorts) and 256 bytes, plus the
  * Keccak work array. Vectors that do not fit are kept in the caller's key and
  * ciphertext buffers in their packed form, or are computed again when needed.
- * That costs time; speed on a card is not measured.
+ * That costs time.
  *
- * With a short work array of POLY_WORK_KEEP_LEN (1792 shorts, 2048 bytes more)
- * the vector of an encryption is built once and kept, instead of being built
- * again for each of its five uses. Counted in the model, an encapsulation then
- * does 39% fewer multiplications and 19% fewer Keccak permutations, and a
- * decapsulation 33% and 19% fewer. The results are the same bytes.
+ * Each 256 shorts of work array beyond POLY_WORK_LEN keep one more of the four
+ * polynomials of the vector of an encryption, built once instead of again for
+ * each of its five uses; POLY_WORK_KEEP_LEN (1792 shorts, 2048 bytes more)
+ * keeps all four. Counted in the model, keeping all four makes an
+ * encapsulation do 39% fewer multiplications and 19% fewer Keccak
+ * permutations, and a decapsulation 33% and 19% fewer; keeping some saves in
+ * proportion. The results are the same bytes.
  */
 package com.kestosystems.javacard.pqc;
 
@@ -50,9 +53,10 @@ public final class MlKem1024 {
     /** Smallest length of the short work array the caller hands in. It should be transient. */
     public static final short POLY_WORK_LEN = 768;
     /**
-     * A short work array of at least this length makes encapsulation and
-     * decapsulation keep the vector of an encryption instead of building it
-     * again for every use: faster, for 1024 more shorts.
+     * A short work array of this length keeps all four polynomials of the
+     * vector of an encryption instead of building them again for every use:
+     * faster, for 1024 more shorts. Each 256 shorts beyond POLY_WORK_LEN keep
+     * one of them.
      */
     public static final short POLY_WORK_KEEP_LEN = 1792;
     /** Length of the byte work array the caller hands in. It should be transient. */
@@ -66,7 +70,7 @@ public final class MlKem1024 {
     private static final short PA = 0;
     private static final short PB = 256;
     private static final short PC = 512;
-    // Four more, for the vector of an encryption. Only with POLY_WORK_KEEP_LEN.
+    // Up to four more, for the vector of an encryption, as the work array has room.
     private static final short PY = 768;
 
     // Layout of the byte work array.
@@ -81,22 +85,23 @@ public final class MlKem1024 {
     private final byte[] t;
     private final short[] zetas;
     private final short[] gammas;
-    /** Set once, from the length of the short work array. */
-    private final boolean keep;
+    /** How many polynomials of the vector of an encryption are kept, 0 to K. Set once. */
+    private final short kept;
 
     /**
      * Call at installation only: this allocates two tables of 128 shorts.
      *
      * @param keccak   used by this object while one of its methods runs
-     * @param polyWork POLY_WORK_LEN shorts, or POLY_WORK_KEEP_LEN to trade
-     *                 memory for speed. A length in between gives the slow way.
+     * @param polyWork POLY_WORK_LEN shorts, or up to POLY_WORK_KEEP_LEN to trade
+     *                 memory for speed: each 256 shorts more keep one polynomial.
      * @param byteWork BYTE_WORK_LEN bytes
      */
     public MlKem1024(Keccak keccak, short[] polyWork, byte[] byteWork) {
         kc = keccak;
         w = polyWork;
         t = byteWork;
-        keep = (short) polyWork.length >= POLY_WORK_KEEP_LEN;
+        short room = (short) ((short) ((short) polyWork.length - POLY_WORK_LEN) >> 8);
+        kept = (room > K) ? K : room;
         zetas = new short[128];
         gammas = new short[128];
 
@@ -125,47 +130,17 @@ public final class MlKem1024 {
     // Whether the card's interpreter takes the same time for every value of
     // one bytecode, for example a multiplication, is not known.
 
-    /** a in [0, Q) as the same value modulo Q in [-HALF_Q, HALF_Q]. */
-    private static short center(short a) {
-        return (short) (a - (short) (Q & (short) ((short) (HALF_Q - a) >> 15)));
-    }
-
     /**
-     * Any short x as the same value modulo Q in [-1534, 5629], from
-     * 4096 = 767 mod Q, applied twice: first into [-6136, 9464].
-     */
-    private static short fold(short x) {
-        x = (short) ((short) ((short) (x >> 12) * 767) + (short) (x & 0xFFF));
-        return (short) ((short) ((short) (x >> 12) * 767) + (short) (x & 0xFFF));
-    }
-
-    /** Any short x mod Q, in [0, Q). */
-    private static short reduce(short x) {
-        x = fold(x);
-        x = (short) (x + (short) (Q & (short) (x >> 15)));      // [0, 5629]
-        x = (short) (x - Q);
-        return (short) (x + (short) (Q & (short) (x >> 15)));
-    }
-
-    /** Any short x mod Q, in [-HALF_Q, HALF_Q]. */
-    private static short reduceCentered(short x) {
-        x = fold(x);
-        x = (short) (x - (short) (Q & (short) ((short) (HALF_Q - x) >> 15)));  // [-1664, 2300]
-        return (short) (x - (short) (Q & (short) ((short) (HALF_Q - x) >> 15)));
-    }
-
-    /**
-     * a * b mod Q for a and b in [0, Q). b is taken four bits at a time, so no
-     * intermediate value leaves 16 bits: |a| <= 1664 after centring, and each
-     * sum stays within 1664 * 16 = 26624.
+     * a * b mod Q for a and b in [0, Q), in 32-bit int. a * b < 2^24; the
+     * Barrett estimate q = ((x >>> 8) * 20158) >>> 18, with 20158 =
+     * floor(2^26 / Q), stays under 2^31 and leaves x - q * Q in [0, 1.21 Q),
+     * so one masked subtraction is enough (checked for every pair).
      */
     private static short mul(short a, short b) {
-        a = center(a);
-        short r = reduceCentered((short) (a * (short) (b >> 8)));     // b >> 8 <= 13
-        r = reduceCentered((short) (r << 4));
-        r = reduceCentered((short) (r + (short) (a * (short) ((short) (b >> 4) & 15))));
-        r = reduceCentered((short) (r << 4));
-        return reduce((short) (r + (short) (a * (short) (b & 15))));
+        int x = a * b;
+        int r = x - ((((x >>> 8) * 20158) >>> 18) * Q);
+        r = r - Q;
+        return (short) (r + (Q & (r >> 31)));
     }
 
     /** a + b mod Q for a and b in [0, Q). */
@@ -433,7 +408,7 @@ public final class MlKem1024 {
      */
     private void wipe() {
         short[] f = w;
-        short len = keep ? POLY_WORK_KEEP_LEN : POLY_WORK_LEN;
+        short len = (short) (POLY_WORK_LEN + (short) (kept << 8));
         for (short i = 0; i < len; i++) {
             f[i] = 0;
         }
@@ -496,10 +471,11 @@ public final class MlKem1024 {
 
     /**
      * Where polynomial j of the vector of an encryption is, in the NTT domain:
-     * kept since the start of encrypt, or else built now in PB.
+     * kept since the start of encrypt, or else built now in PB. j and kept are
+     * public.
      */
     private short vector(short j) {
-        if (keep) {
+        if (j < kept) {
             return (short) (PY + (short) (256 * j));
         }
         cbd2(PB, t, T_R, (byte) j);
@@ -519,12 +495,10 @@ public final class MlKem1024 {
         short diff = 0;
         short i;
         short j;
-        if (keep) {
-            for (j = 0; j < K; j++) {
-                short y = (short) (PY + (short) (256 * j));
-                cbd2(y, tb, T_R, (byte) j);
-                ntt(y);
-            }
+        for (j = 0; j < kept; j++) {
+            short y = (short) (PY + (short) (256 * j));
+            cbd2(y, tb, T_R, (byte) j);
+            ntt(y);
         }
         for (i = 0; i < K; i++) {
             zero(PC);

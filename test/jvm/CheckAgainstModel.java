@@ -116,37 +116,18 @@ public final class CheckAgainstModel {
     }
 
     /**
-     * The arithmetic modulo Q, for every input it can get: reduce and
-     * reduceCentered for every short, mul, add and sub for every pair in
+     * The arithmetic modulo Q, for every input it can get: mul, add and sub
+     * for every pair in
      * [0, Q), compress for every value in [0, Q) and each d that is used.
      */
     private static void mlkemArithmetic() {
         final int q = 3329;
         try {
-            MethodHandle reduce = handle("reduce", short.class);
-            MethodHandle centered = handle("reduceCentered", short.class);
-            MethodHandle center = handle("center", short.class);
             MethodHandle mul = handle("mul", short.class, short.class);
             MethodHandle add = handle("add", short.class, short.class);
             MethodHandle sub = handle("sub", short.class, short.class);
             MethodHandle compress = handle("compress", short.class, short.class);
             int bad = 0;
-            for (int x = -32768; x < 32768; x++) {
-                short r = (short) reduce.invokeExact((short) x);
-                short c = (short) centered.invokeExact((short) x);
-                if (r != Math.floorMod(x, q) || c < -1664 || c > 1664 || Math.floorMod(c - x, q) != 0) {
-                    bad++;
-                }
-            }
-            yes("reduce and reduceCentered of every short", bad == 0);
-            bad = 0;
-            for (int a = 0; a < q; a++) {
-                short c = (short) center.invokeExact((short) a);
-                if (c < -1664 || c > 1664 || Math.floorMod(c, q) != a) {
-                    bad++;
-                }
-            }
-            yes("center of every value below Q", bad == 0);
             int badMul = 0;
             int badAdd = 0;
             int badSub = 0;
@@ -183,8 +164,7 @@ public final class CheckAgainstModel {
 
     /** After a call, the work memory that call used must be all zero. */
     private static void cleared(String what, short[] poly, byte[] bytes, byte[] kw) {
-        int used = poly.length >= MlKem1024.POLY_WORK_KEEP_LEN
-                ? MlKem1024.POLY_WORK_KEEP_LEN : MlKem1024.POLY_WORK_LEN;
+        int used = Math.min(poly.length, MlKem1024.POLY_WORK_KEEP_LEN) / 256 * 256;
         boolean zero = true;
         for (int i = 0; i < used; i++) {
             zero &= poly[i] == 0;
@@ -336,7 +316,8 @@ public final class CheckAgainstModel {
                     case "mlkem":
                         mlkem(f, line, MlKem1024.POLY_WORK_LEN, rnd);
                         mlkem(f, line, MlKem1024.POLY_WORK_KEEP_LEN, rnd);
-                        mlkem(f, line, (short) (MlKem1024.POLY_WORK_KEEP_LEN - 1), rnd);
+                        mlkem(f, line, (short) (MlKem1024.POLY_WORK_LEN + 512), rnd);
+                        mlkem(f, line, (short) (MlKem1024.POLY_WORK_LEN + 767), rnd);
                         kinds[1]++;
                         break;
                     case "lmskey":
@@ -354,7 +335,7 @@ public final class CheckAgainstModel {
             }
         }
         System.out.println("keccak: " + kinds[0] + " cases, each whole and in pieces");
-        System.out.println("ml-kem: " + kinds[1] + " key pairs, each with three sizes of work array");
+        System.out.println("ml-kem: " + kinds[1] + " key pairs, each with four sizes of work array (keeping 0, 4, 2 and 2)");
         System.out.println("lms: " + kinds[2] + " keys, " + kinds[3] + " signatures");
         System.out.println(checks + " checks, " + failures + " failed");
         if (failures != 0 || checks == 0) {

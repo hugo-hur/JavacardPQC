@@ -11,7 +11,9 @@
     tools/ant-javacard.jar          github.com/martinpaljak/ant-javacard, v26.11.25
     sdk/mirror/jc320v26.1_kit       Oracle's Java Card kit 26.1
 
-  ints="false" makes the converter refuse any use of 32-bit integers.
+  The library needs a card with the optional 32-bit int type, so it is
+  converted with ints="true"; a card without int refuses to load it. The
+  applets themselves use no int and are converted with ints="false".
   The package AID below is a placeholder from the private range (F0...).
 -->
 <project name="javacard-pqc" default="cap" basedir=".">
@@ -30,7 +32,7 @@
            output="build/cap/javacard-pqc.cap"
            export="build/cap/export"
            jar="build/cap/javacard-pqc.jar"
-           ints="false"
+           ints="true"
            verify="true"/>
     </javacard>
   </target>
@@ -56,6 +58,7 @@
       </cap>
     </javacard>
   </target>
+
 
   <target name="clean">
     <delete dir="build"/>

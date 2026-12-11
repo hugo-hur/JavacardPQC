@@ -19,8 +19,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from keccak import Keccak
 from lms import D_INTR, D_LEAF, D_MESG, D_PBLC, Lms, WORK_LEN
 import mlkem
-from mlkem import (POLY_WORK_KEEP_LEN, POLY_WORK_LEN, Q, MlKem1024, add, center, compress,
-                   decompress, mul, reduce, reduce_centered, sub)
+from mlkem import (POLY_WORK_KEEP_LEN, POLY_WORK_LEN, Q, MlKem1024, add, compress,
+                   decompress, mul, sub)
 
 
 def check_keccak():
@@ -52,12 +52,7 @@ def check_keccak():
 
 
 def check_mlkem_arithmetic():
-    for x in range(-32768, 32768):
-        assert reduce(x) == x % Q
-        r = reduce_centered(x)
-        assert -(Q // 2) <= r <= Q // 2 and r % Q == x % Q
     for a in range(Q):
-        assert center(a) % Q == a and -(Q // 2) <= center(a) <= Q // 2
         for b in (0, 1, 1664, 1665, 3328, random.randrange(Q)):
             assert add(a, b) == (a + b) % Q
             assert sub(a, b) == (a - b) % Q
@@ -70,7 +65,7 @@ def check_mlkem_arithmetic():
     for d in (1, 5, 11):
         for y in range(1 << d):
             assert decompress(y, d) == (y * Q + (1 << (d - 1))) >> d
-    print("ml-kem: reduce for every short, and mul, add, sub, compress and decompress,"
+    print("ml-kem: mul, add, sub, compress and decompress"
           " agree with plain arithmetic")
 
 
@@ -80,7 +75,7 @@ def check_mlkem_openssl(poly_work_len, trials=2):
         print(f"ml-kem, {name}: SKIPPED, no openssl")
         return
     kem = MlKem1024(Keccak(), [0] * poly_work_len, bytearray(256))
-    assert kem.keep == (poly_work_len >= POLY_WORK_KEEP_LEN)
+    assert kem.kept == (4 if poly_work_len >= POLY_WORK_KEEP_LEN else 0)
     tmp = tempfile.mkdtemp()
 
     def run(*args):
@@ -129,13 +124,14 @@ def check_mlkem_openssl(poly_work_len, trials=2):
 
 
 def check_mlkem_modes():
-    """Both sizes of work array give the same bytes; and what the larger one saves."""
-    small = MlKem1024(Keccak(), [0] * POLY_WORK_LEN, bytearray(256))
-    # One short less than needed must not switch the mode on.
-    assert not MlKem1024(Keccak(), [0] * (POLY_WORK_KEEP_LEN - 1), bytearray(256)).keep
-    # A work array full of rubbish, to show that nothing left in it is used.
-    keep = MlKem1024(Keccak(), [random.randrange(Q) for _ in range(POLY_WORK_KEEP_LEN)], bytearray(256))
-    assert keep.keep and not small.keep
+    """All sizes of work array give the same bytes; and what the larger ones save."""
+    # Work arrays full of rubbish, to show that nothing left in them is used.
+    kems = {n: MlKem1024(Keccak(), [random.randrange(Q) for _ in range(POLY_WORK_LEN + 256 * n)], bytearray(256))
+            for n in range(5)}
+    assert all(kem.kept == n for n, kem in kems.items())
+    # One short less than the next step keeps no more; more than 1792 keeps four.
+    assert MlKem1024(Keccak(), [0] * (POLY_WORK_LEN + 511), bytearray(256)).kept == 1
+    assert MlKem1024(Keccak(), [0] * (POLY_WORK_KEEP_LEN + 300), bytearray(256)).kept == 4
     count = {"mul": 0, "permute": 0}
     plain_mul, plain_permute = mlkem.mul, Keccak.permute
 
@@ -161,7 +157,7 @@ def check_mlkem_modes():
     for trial in range(trials):
         dz, m = os.urandom(64), os.urandom(32)
         out = {}
-        for kem in (small, keep):
+        for n, kem in kems.items():
             ek, dk = bytearray(1568), bytearray(3168)
             ct, ss, ss2, ss3 = bytearray(1568), bytearray(32), bytearray(32), bytearray(32)
             kem.key_gen(dz, 0, ek, 0, dk, 0)
@@ -172,16 +168,18 @@ def check_mlkem_modes():
             bad[trial * 500 + 9] ^= 0x04
             kem.decaps(dk, 0, bad, 0, ss3, 0)
             assert ss3 != ss
-            out[kem.keep] = (bytes(ek), bytes(dk), bytes(ct), bytes(ss), bytes(ss3))
-            t = totals.setdefault(kem.keep, [0, 0, 0, 0])
+            out[n] = (bytes(ek), bytes(dk), bytes(ct), bytes(ss), bytes(ss3))
+            t = totals.setdefault(n, [0, 0, 0, 0])
             for n, v in enumerate(enc + dec):
                 t[n] += v
-        assert out[False] == out[True], "the two modes disagree"
-    print(f"ml-kem: both sizes of work array give the same keys, ciphertexts and secrets ({trials} trials)")
+        assert all(o == out[0] for o in out.values()), "the sizes disagree"
+    print(f"ml-kem: all five sizes of work array give the same keys, ciphertexts and secrets ({trials} trials)")
     for n, what in enumerate(("encaps multiplications", "encaps Keccak permutations",
                               "decaps multiplications", "decaps Keccak permutations")):
-        a, b = totals[False][n] / trials, totals[True][n] / trials
-        print(f"ml-kem:   {what}: {a:.0f} small, {b:.0f} keeping the vector ({100 * (a - b) / a:.0f}% less)")
+        a = totals[0][n] / trials
+        rest = ", ".join(f"{totals[k][n] / trials:.0f} keeping {k} ({100 * (a - totals[k][n] / trials) / a:.0f}% less)"
+                         for k in range(1, 5))
+        print(f"ml-kem:   {what}: {a:.0f} keeping none, {rest}")
 
 
 def lms_verify(pub, msg, sig):

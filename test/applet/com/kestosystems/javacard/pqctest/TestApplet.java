@@ -8,10 +8,12 @@
  * and protects nothing; never install it on a card that holds anything real.
  *
  * Install parameters (applet data, all optional):
- *   byte 0   ML-KEM work array: 0 small (768 shorts), 1 large (1792 shorts)
+ *   byte 0   ML-KEM: how many polynomials of the encryption vector to keep,
+ *            0 to 4; the work array is 768 shorts plus 256 for each
  *   byte 1   LMS tree height: 5 or 10
  *   byte 2   LMS Winternitz width: 4 or 8
- * Defaults: 0, 5, 8.
+ *   byte 3   memory of the ML-KEM work array: 0 cleared on deselect, 1 cleared on reset
+ * Defaults: 0, 5, 8, 0.
  *
  * Commands, class byte 0x80. Offsets and numbers are in P1 P2, high byte first.
  *   10  hash start      P1: 0 SHA3-256, 1 SHA3-512, 2 SHAKE128, 3 SHAKE256; data is absorbed
@@ -31,9 +33,12 @@
  *                       1 KEM public key, 2 KEM private key), number of bytes
  *   41  write           P1 P2: offset into the signature or ciphertext buffer, data
  *   42  write key       P1 P2: offset into the KEM public key, data
+ *   50  memory          answers three shorts: free persistent memory, free
+ *                       transient memory cleared on reset, and cleared on
+ *                       deselect (each at most 32767; JCSystem.getAvailableMemory)
  *
  * Working memory is transient: 252 bytes for Keccak, 121 for LMS, 256 and 64
- * for ML-KEM, and 1536 or 3584 bytes for its polynomials. Keys, the LMS tree
+ * for ML-KEM, and 1536 to 3584 bytes for its polynomials. Keys, the LMS tree
  * and the signature or ciphertext buffer are persistent.
  */
 package com.kestosystems.javacard.pqctest;
@@ -65,6 +70,7 @@ public final class TestApplet extends Applet {
     private static final byte INS_READ = (byte) 0x40;
     private static final byte INS_WRITE = (byte) 0x41;
     private static final byte INS_WRITE_KEY = (byte) 0x42;
+    private static final byte INS_MEMORY = (byte) 0x50;
 
     private final Keccak keccak;
     private final Lms lms;
@@ -79,12 +85,13 @@ public final class TestApplet extends Applet {
     private final byte[] big;       // the last signature, or a ciphertext
     private final byte[] tmp;       // ML-KEM input, copied out of the command buffer
 
-    private TestApplet(byte kemLarge, byte lmsHeight, byte lmsWidth) {
+    private TestApplet(byte kemKeep, byte lmsHeight, byte lmsWidth, byte kemReset) {
         keccak = new Keccak(JCSystem.makeTransientByteArray(Keccak.WORK_LEN, JCSystem.CLEAR_ON_DESELECT));
         lms = new Lms(lmsHeight, lmsWidth,
                 JCSystem.makeTransientByteArray(Lms.WORK_LEN, JCSystem.CLEAR_ON_DESELECT));
-        short polyLen = (kemLarge != 0) ? MlKem1024.POLY_WORK_KEEP_LEN : MlKem1024.POLY_WORK_LEN;
-        kem = new MlKem1024(keccak, JCSystem.makeTransientShortArray(polyLen, JCSystem.CLEAR_ON_DESELECT),
+        short polyLen = (short) (MlKem1024.POLY_WORK_LEN + (short) (kemKeep << 8));
+        byte polyMem = (kemReset != 0) ? JCSystem.CLEAR_ON_RESET : JCSystem.CLEAR_ON_DESELECT;
+        kem = new MlKem1024(keccak, JCSystem.makeTransientShortArray(polyLen, polyMem),
                 JCSystem.makeTransientByteArray(MlKem1024.BYTE_WORK_LEN, JCSystem.CLEAR_ON_DESELECT));
         sha256 = MessageDigest.getInstance(MessageDigest.ALG_SHA_256, false);
         tmp = JCSystem.makeTransientByteArray(MlKem1024.SEED_LEN, JCSystem.CLEAR_ON_DESELECT);
@@ -112,10 +119,11 @@ public final class TestApplet extends Applet {
         o = (short) ((short) (o + 1) + (short) (bArray[o] & 0xFF));     // skip the control information
         short dataLen = (short) (bArray[o] & 0xFF);
         o++;
-        byte kemLarge = (dataLen > 0) ? bArray[o] : (byte) 0;
+        byte kemKeep = (dataLen > 0) ? bArray[o] : (byte) 0;
         byte lmsHeight = (dataLen > 1) ? bArray[(short) (o + 1)] : Lms.HEIGHT_5;
         byte lmsWidth = (dataLen > 2) ? bArray[(short) (o + 2)] : Lms.W8;
-        new TestApplet(kemLarge, lmsHeight, lmsWidth).register(bArray, aidOff, aidLen);
+        byte kemReset = (dataLen > 3) ? bArray[(short) (o + 3)] : (byte) 0;
+        new TestApplet(kemKeep, lmsHeight, lmsWidth, kemReset).register(bArray, aidOff, aidLen);
     }
 
     public void process(APDU apdu) {
@@ -225,6 +233,15 @@ public final class TestApplet extends Applet {
                     ISOException.throwIt(ISO7816.SW_WRONG_P1P2);
                 }
                 Util.arrayCopyNonAtomic(buf, ISO7816.OFFSET_CDATA, ek, p, len);
+                break;
+
+            case INS_MEMORY:
+                Util.setShort(buf, (short) 0, JCSystem.getAvailableMemory(JCSystem.MEMORY_TYPE_PERSISTENT));
+                Util.setShort(buf, (short) 2,
+                        JCSystem.getAvailableMemory(JCSystem.MEMORY_TYPE_TRANSIENT_RESET));
+                Util.setShort(buf, (short) 4,
+                        JCSystem.getAvailableMemory(JCSystem.MEMORY_TYPE_TRANSIENT_DESELECT));
+                out = 6;
                 break;
 
             default:
