@@ -6,8 +6,8 @@
 // sharing the card's GlobalPlatform PIN.
 //
 // A Transport carries one command APDU to the card and brings back the answer.
-// Today there is one: the jCardSim simulator, started as a child process
-// (token/sim/TokenSimHost.java). A PC/SC card reader will be a second one.
+// There are two: the jCardSim simulator, started as a child process
+// (token/sim/TokenSimHost.java), and a PC/SC card reader (pcsc.cpp).
 
 #ifndef PQC_TOKEN_CARD_HPP
 #define PQC_TOKEN_CARD_HPP
@@ -49,6 +49,16 @@ namespace pqctoken
         virtual ~Transport() = default;
         // One command APDU; the answer is its data followed by the status word.
         virtual Bytes Transmit(std::span<const std::uint8_t> apdu) = 0;
+        // Around each of TokenCard's operations, so that no other program's
+        // commands come between its commands. Begin answers whether another
+        // program may have used the card since End: then which applet is
+        // selected is unknown, and the applets' input buffers are gone.
+        virtual bool Begin() { return false; }
+        virtual void End() noexcept {}
+        // Where the card is, for the slot description, and the card's serial
+        // number for the token's (empty if unknown).
+        virtual std::string Description() const = 0;
+        virtual std::string Serial() const { return {}; }
     };
 
     // One applet to install in the simulator: "ec", "mlkem" or "hss", and its
@@ -70,6 +80,8 @@ namespace pqctoken
         SimTransport(const SimTransport &) = delete;
         SimTransport &operator=(const SimTransport &) = delete;
         Bytes Transmit(std::span<const std::uint8_t> apdu) override;
+        std::string Description() const override { return "PqcToken in the jCardSim simulator"; }
+        std::string Serial() const override { return "simulator"; }
 
     private:
         std::string Line(const std::string &out);
@@ -124,6 +136,8 @@ namespace pqctoken
         explicit TokenCard(std::unique_ptr<Transport> transport);
 
         bool Has(Applet a) const; // whether the card has that applet
+        std::string Description() const { return transport_->Description(); }
+        std::string Serial() const { return transport_->Serial(); }
         TokenInfo Info();
         void VerifyPin(std::span<const std::uint8_t> pin);
         void Logout();
@@ -141,6 +155,20 @@ namespace pqctoken
         Bytes EcAgree(std::span<const std::uint8_t> point);
 
     private:
+        // One operation: the transport's Begin and End around it (an operation
+        // inside another joins it).
+        class Operation
+        {
+        public:
+            explicit Operation(TokenCard &card);
+            ~Operation();
+            Operation(const Operation &) = delete;
+            Operation &operator=(const Operation &) = delete;
+
+        private:
+            TokenCard &card_;
+        };
+
         Applet AnyApplet() const; // for the PIN, which every applet shares
         void Select(Applet a);
         Bytes Command(Applet a, std::uint8_t ins, std::uint16_t p1p2, std::span<const std::uint8_t> data,
@@ -151,7 +179,13 @@ namespace pqctoken
         std::unique_ptr<Transport> transport_;
         bool present_[3] = {};
         int selected_ = -1;
+        int depth_ = 0; // operations open
     };
+
+    // The first card with a token applet in a PC/SC reader whose name contains
+    // `reader` (any reader if empty), through pcsc-lite's libpcsclite.so.1,
+    // loaded when needed. Null if there is no such library, reader or card.
+    std::unique_ptr<TokenCard> OpenPcscToken(const std::string &reader);
 
 } // namespace pqctoken
 

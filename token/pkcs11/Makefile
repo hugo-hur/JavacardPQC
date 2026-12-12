@@ -9,7 +9,7 @@ CXXFLAGS ?= -O2
 CXXFLAGS += -std=c++23 -Wall -Wextra -Wpedantic -Werror -fPIC -fvisibility=hidden
 BUILD    ?= ../../build/pkcs11
 LIB      := $(BUILD)/libpqctoken-pkcs11.so
-SOURCES  := module.cpp token_card.cpp
+SOURCES  := module.cpp token_card.cpp pcsc.cpp
 HEADERS  := pqc_pkcs11.h token_card.hpp
 
 $(LIB): $(SOURCES) $(HEADERS)

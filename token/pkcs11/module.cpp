@@ -14,14 +14,16 @@
 // from C_DecapsulateKey and C_DeriveKey become session objects (generic
 // secret keys) held in this process.
 //
-// Which card: today only the jCardSim simulator, chosen by environment
-// variables (for tests):
+// Which card: the first card with a token applet in a PC/SC reader (pcsc.cpp),
+// found when the module is initialized; the slot holds no token if there is
+// none. A card put in later is seen after C_Finalize and C_Initialize.
+//   PQCTOKEN_READER         only readers whose name contains this
+// For tests, the jCardSim simulator instead, chosen by environment variables:
 //   PQCTOKEN_SIM_CLASSPATH  class path with TokenSimHost, the applets and jCardSim
 //   PQCTOKEN_SIM_INSTALL    the applets to install, comma-separated, each
 //                           <applet>:<install parameters in hex> with <applet>
 //                           ec, mlkem or hss (the PIN may be among them)
 //   PQCTOKEN_JAVA           the java command (default: java)
-// Without them the slot holds no token. A PC/SC card reader comes next.
 //
 // Not supported: encryption, digests, verification, encapsulation (all
 // public-key operations a host does itself), C_InitToken and C_SetPIN, more
@@ -464,7 +466,10 @@ namespace
         const char *cp = std::getenv("PQCTOKEN_SIM_CLASSPATH");
         const char *install = std::getenv("PQCTOKEN_SIM_INSTALL");
         if (!cp || !*cp || !install)
-            return nullptr;
+        {
+            const char *reader = std::getenv("PQCTOKEN_READER");
+            return pqctoken::OpenPcscToken(reader ? reader : "");
+        }
         const char *java = std::getenv("PQCTOKEN_JAVA");
         std::vector<pqctoken::SimInstall> installs;
         const std::string all(install);
@@ -673,7 +678,7 @@ PQC_EXPORT CK_RV C_GetSlotInfo(CK_SLOT_ID slotID, CK_SLOT_INFO_PTR pInfo)
             if (!pInfo)
                 return CKR_ARGUMENTS_BAD;
             std::memset(pInfo, 0, sizeof *pInfo);
-            Pad(pInfo->slotDescription, 64, "PqcToken in the jCardSim simulator");
+            Pad(pInfo->slotDescription, 64, g.card ? g.card->Description() : "PqcToken: no card");
             Pad(pInfo->manufacturerID, 32, "Kesto Systems");
             pInfo->flags = CKF_REMOVABLE_DEVICE | CKF_HW_SLOT | (g.card ? CKF_TOKEN_PRESENT : 0);
             return CKR_OK;
@@ -693,7 +698,8 @@ PQC_EXPORT CK_RV C_GetTokenInfo(CK_SLOT_ID slotID, CK_TOKEN_INFO_PTR pInfo)
             Pad(pInfo->label, 32, "PqcToken");
             Pad(pInfo->manufacturerID, 32, "Kesto Systems");
             Pad(pInfo->model, 16, "PqcToken 1");
-            Pad(pInfo->serialNumber, 16, "simulator");
+            const std::string serial = g.card ? g.card->Serial() : std::string();
+            Pad(pInfo->serialNumber, 16, serial.empty() ? "unknown" : serial);
             pInfo->flags = CKF_LOGIN_REQUIRED | CKF_USER_PIN_INITIALIZED | CKF_TOKEN_INITIALIZED;
             pInfo->ulMaxSessionCount = CK_EFFECTIVELY_INFINITE;
             pInfo->ulSessionCount = g.sessions.size();

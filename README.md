@@ -265,9 +265,18 @@ operations the host does itself (verification, encapsulation) are not offered.
 A card without a PIN answers `C_Login` with `CKR_USER_PIN_NOT_INITIALIZED`.
 
 PKCS#11 runs on the PC, never on the card: the same module serves the real
-card and the simulator, and only the transport differs. Today the module
-reaches only the simulator, chosen by environment variables (see the top of
-`token/pkcs11/module.cpp`).
+card and the simulator, and only the transport differs. On a PC the module
+uses the first card with a token applet in a PC/SC reader, found when it is
+initialized (`PQCTOKEN_READER` limits it to readers whose name contains that
+text); the simulator is chosen by environment variables instead (see the top
+of `token/pkcs11/module.cpp`). The PC/SC transport (`token/pkcs11/pcsc.cpp`)
+loads pcsc-lite's `libpcsclite.so.1` when it is needed, as OpenSC does, so the
+module builds without pcsc-lite's headers and loads where it is missing; it
+is written for Linux. The card is shared with other programs: each operation
+of the module runs in one PC/SC transaction, and the module selects its
+applet again in the next one. A card another program reset or switched off is
+connected again; its PIN must then be given again. The token's serial number
+is the card's IC serial number from its CPLC data.
 
 `token/pkcs11/pqc_pkcs11.h` is the part of the PKCS#11 3.2 interface the
 module uses, written for this project. `token/pkcs11/check_header.py DIR`
@@ -302,8 +311,8 @@ decapsulation limit, and with the module giving out a secret marked sensitive.
 Card components: `MlKemToken` 1.9 KB, `EcToken` 1.9 KB, `HssToken` 2.1 KB, the
 first and last on top of the library.
 
-**On the J3R180** (2026-12-11), driven by card commands from Python, since the
-module has no PC/SC transport yet:
+**On the J3R180** (2026-12-11), driven by card commands from Python, before the
+module had a PC/SC transport:
 
 - *The card's PIN.* An applet set it while being installed; a second instance,
   installed without the CVM Management privilege, replaced it: the J3R180
@@ -330,8 +339,36 @@ module has no PC/SC transport yet:
   changed message; signing before the PIN was refused; after the writer applet
   had been selected, the last signature could no longer be read (6985).
 
-Not shown: the module on a card (no PC/SC transport); any PKCS#11 application
-other than the test; `HssToken` at height 10 or W8 generating a key on a card.
+**On the J3R180 again** (2026-12-12, ACS ACR39U reader, pcsc-lite with libccid
+1.6.2):
+
+- *Reading answers.* The card sends its answers in T=1 blocks of 32 bytes
+  (the reader never raises the IFSD), and every block after the first costs
+  about 54 ms, one character waiting time. So the applets give at most Le
+  bytes per READ and the module asks for 30: an HSS signature (2,352 bytes)
+  reads in 0.52 s instead of 3.97 s, the ML-KEM public key in 0.34 s instead
+  of 2.65 s.
+- *`HssToken` at height 10, W4, next to the writer applet at height 10:* key
+  generation 50.0 min (5.85 s per pair of leaves); 20 signatures, median
+  4.68 s (4.45-4.91 s), the same at height 5, each passing the RFC 8554
+  verifier.
+- *ML-KEM decapsulation*, 10 ciphertexts from OpenSSL and 10 with one bit
+  flipped: median 35.53 s and 35.53 s (spreads 0.02 and 0.03 s); OpenSSL's
+  secret for every valid one, another secret and no error for every damaged
+  one.
+- *The module through PC/SC*, driven with ctypes as in the checks: the token
+  found in 0.1-0.4 s, the slot named after the reader, ML-KEM and HSS offered
+  and P-384 not (no `EcToken` on that card); login with the card PIN; an HSS
+  signature through the module 5.2-5.5 s, verified with the RFC 8554
+  verifier; ML-KEM decapsulation 35.8 s with OpenSSL's secret. Another program
+  that selected tapir's writer applet between two operations changed nothing;
+  one that switched the card off on leaving left the private keys hidden until
+  the next login, after which signing worked. OpenSC 0.26.1's `pkcs11-tool`
+  lists the token (serial 57675520), its keys and mechanisms.
+
+Not shown: any PKCS#11 application other than the tests and `pkcs11-tool`'s
+listing; the P-384 applet through the module on a card; `HssToken` with W8 on
+a card.
 
 ## Layout
 
@@ -434,8 +471,13 @@ build.xml                            converts the library (ant cap), the test
 
 ## Open
 
-- On a card, still to measure: LMS of height 10 and with W8.
-- A PC/SC transport for the PKCS#11 module, so it reaches a real card.
+- On a card, still to measure: LMS with W8.
+- The PC/SC transport finds the card when the module is initialized; a card
+  put in later is seen only after `C_Finalize` and `C_Initialize`. It is
+  written for pcsc-lite on Linux, not Windows or macOS.
+- The module answers usage attributes it does not keep (`CKA_ENCRYPT`,
+  `CKA_VERIFY`, `CKA_DERIVE` and the like) with `CKR_ATTRIBUTE_TYPE_INVALID`
+  instead of false; `pkcs11-tool` warns about it.
 - LMS signing could avoid recomputing the neighbouring leaf, about two thirds
   of its hash calls, by storing the leaves (32 KB more for height 10).
 - ML-KEM on the J3R180 still takes about 35 s per decapsulation. Ideas not

@@ -183,6 +183,7 @@ namespace pqctoken
     {
         if (!transport_)
             throw TransportError("a token needs a transport");
+        const Operation op(*this);
         for (int a = 0; a < 3; ++a)
         {
             Bytes apdu{0x00, 0xA4, 0x04, 0x00, static_cast<std::uint8_t>(kAids[a].size())};
@@ -206,6 +207,29 @@ namespace pqctoken
         }
         if (!present_[0] && !present_[1] && !present_[2])
             throw TransportError("card: no token applet");
+    }
+
+    TokenCard::Operation::Operation(TokenCard &card) : card_(card)
+    {
+        if (card_.depth_++ == 0)
+        {
+            try
+            {
+                if (card_.transport_->Begin())
+                    card_.selected_ = -1;
+            }
+            catch (...)
+            {
+                --card_.depth_;
+                throw;
+            }
+        }
+    }
+
+    TokenCard::Operation::~Operation()
+    {
+        if (--card_.depth_ == 0)
+            card_.transport_->End();
     }
 
     bool TokenCard::Has(Applet a) const { return present_[static_cast<int>(a)]; }
@@ -295,6 +319,7 @@ namespace pqctoken
     // verified), u8 PIN tries left; the PIN is the card's, the same in all.
     TokenInfo TokenCard::Info()
     {
+        const Operation op(*this);
         TokenInfo i;
         i.mlkem_applet = Has(Applet::MlKem);
         i.ec_applet = Has(Applet::Ec);
@@ -340,17 +365,25 @@ namespace pqctoken
 
     void TokenCard::VerifyPin(std::span<const std::uint8_t> pin)
     {
+        const Operation op(*this);
         if (pin.size() > 255)
             throw CardRefused(0x63C0);
         Command(AnyApplet(), kInsVerifyPin, 0, pin, false);
     }
 
-    void TokenCard::Logout() { Command(AnyApplet(), kInsLogout, 0, {}, false); }
+    void TokenCard::Logout()
+    {
+        const Operation op(*this);
+        Command(AnyApplet(), kInsLogout, 0, {}, false);
+    }
 
     void TokenCard::GenerateHss()
     {
         for (;;)
         {
+            // One transaction per step: a height-10 key takes 50 minutes, and
+            // the card keeps its progress between steps.
+            const Operation op(*this);
             const Bytes a = Command(Applet::Hss, kInsHssGenerateStep, 0, {}, true);
             if (a.size() != 4 || U16(a, 2) == 0 || U16(a, 0) > U16(a, 2))
                 throw TransportError("card: malformed key generation answer");
@@ -361,6 +394,7 @@ namespace pqctoken
 
     Bytes TokenCard::HssPublicKey()
     {
+        const Operation op(*this);
         Bytes a = Command(Applet::Hss, kInsHssPublicKey, 0, {}, true);
         if (a.size() != kHssPublicKeySize)
             throw TransportError("card: malformed HSS public key");
@@ -369,14 +403,20 @@ namespace pqctoken
 
     Bytes TokenCard::HssSign(std::span<const std::uint8_t> message)
     {
+        const Operation op(*this);
         WriteInput(Applet::Hss, message, kMaxMessage);
         return ReadOutput(Applet::Hss, Command(Applet::Hss, kInsHssSign, 0, {}, true));
     }
 
-    void TokenCard::GenerateMlKem() { Command(Applet::MlKem, kInsMlKemGenerate, 0, {}, false); }
+    void TokenCard::GenerateMlKem()
+    {
+        const Operation op(*this);
+        Command(Applet::MlKem, kInsMlKemGenerate, 0, {}, false);
+    }
 
     Bytes TokenCard::MlKemPublicKey()
     {
+        const Operation op(*this);
         Bytes a = ReadOutput(Applet::MlKem, Command(Applet::MlKem, kInsMlKemPublicKey, 0, {}, true));
         if (a.size() != kMlKemPublicKeySize)
             throw TransportError("card: malformed ML-KEM public key");
@@ -385,6 +425,7 @@ namespace pqctoken
 
     Bytes TokenCard::MlKemDecapsulate(std::span<const std::uint8_t> ciphertext)
     {
+        const Operation op(*this);
         WriteInput(Applet::MlKem, ciphertext, kMlKemCiphertextSize);
         Bytes a = Command(Applet::MlKem, kInsMlKemDecapsulate, 0, {}, true);
         if (a.size() != kMlKemSecretSize)
@@ -392,10 +433,15 @@ namespace pqctoken
         return a;
     }
 
-    void TokenCard::GenerateEc() { Command(Applet::Ec, kInsEcGenerate, 0, {}, false); }
+    void TokenCard::GenerateEc()
+    {
+        const Operation op(*this);
+        Command(Applet::Ec, kInsEcGenerate, 0, {}, false);
+    }
 
     Bytes TokenCard::EcPublicKey()
     {
+        const Operation op(*this);
         Bytes a = Command(Applet::Ec, kInsEcPublicKey, 0, {}, true);
         if (a.size() != kEcPointSize || a[0] != 0x04)
             throw TransportError("card: malformed P-384 public key");
@@ -404,6 +450,7 @@ namespace pqctoken
 
     Bytes TokenCard::EcAgree(std::span<const std::uint8_t> point)
     {
+        const Operation op(*this);
         Bytes a = Command(Applet::Ec, kInsEcdh, 0, point, true);
         if (a.size() != kEcSecretSize)
             throw TransportError("card: malformed P-384 secret");
