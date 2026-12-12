@@ -32,6 +32,12 @@ namespace pqctoken
             kInsRead = 0xB0,
         };
         constexpr std::size_t kPiece = 200;
+        // Bytes asked for per READ: 30 data bytes and the status word fill one
+        // T=1 block of 32, the size a card uses until the reader raises its IFSD.
+        // Some readers never do (the ACR39U with libccid), and then every further
+        // block of an answer costs a character waiting time, about 54 ms on a
+        // J3R180: a 2.5 KB signature reads in 0.5 s this way instead of 4 s.
+        constexpr std::uint8_t kReadPiece = 30;
 
         std::string Hex(std::span<const std::uint8_t> b)
         {
@@ -147,6 +153,9 @@ namespace pqctoken
         Bytes out(answer.size() / 2);
         for (std::size_t i = 0; i < out.size(); ++i)
             out[i] = static_cast<std::uint8_t>(std::stoul(answer.substr(2 * i, 2), nullptr, 16));
+        // A command with Le and no data (case 2) must not get more than Le bytes.
+        if (apdu.size() == 5 && apdu[4] != 0 && out.size() - 2 > apdu[4])
+            throw TransportError("simulator: answer longer than Le");
         return out;
     }
 
@@ -228,7 +237,7 @@ namespace pqctoken
     }
 
     Bytes TokenCard::Command(Applet a, std::uint8_t ins, std::uint16_t p1p2, std::span<const std::uint8_t> data,
-                             bool want_answer)
+                             bool want_answer, std::uint8_t le)
     {
         Select(a);
         if (data.size() > 255)
@@ -240,7 +249,7 @@ namespace pqctoken
             apdu.insert(apdu.end(), data.begin(), data.end());
         }
         if (want_answer)
-            apdu.push_back(0); // Le: up to 256 bytes
+            apdu.push_back(le);
         Bytes answer = transport_->Transmit(apdu);
         if (answer.size() < 2)
             throw TransportError("card: answer without a status word");
@@ -260,7 +269,7 @@ namespace pqctoken
         out.reserve(total);
         while (out.size() < total)
         {
-            const Bytes part = Command(a, kInsRead, static_cast<std::uint16_t>(out.size()), {}, true);
+            const Bytes part = Command(a, kInsRead, static_cast<std::uint16_t>(out.size()), {}, true, kReadPiece);
             if (part.empty() || part.size() > total - out.size())
                 throw TransportError("card: malformed output");
             out.insert(out.end(), part.begin(), part.end());

@@ -214,6 +214,13 @@ public final class MlKemToken extends Applet {
         if (n > CHUNK) {
             n = CHUNK;
         }
+        // Le (P3 of this case-2 command, 0 = 256) caps the piece: a reader that
+        // leaves the card's T=1 IFSD at 32 makes every further block wait out
+        // the character waiting time, so a host may ask for 30 bytes at a time.
+        short ne = (short) (buf[ISO7816.OFFSET_LC] & 0xFF);
+        if (ne != 0 && n > ne) {
+            n = ne;
+        }
         Util.arrayCopyNonAtomic(ek, off, buf, (short) 0, n);
         return n;
     }

@@ -144,7 +144,7 @@ namespace pqctoken
         Applet AnyApplet() const; // for the PIN, which every applet shares
         void Select(Applet a);
         Bytes Command(Applet a, std::uint8_t ins, std::uint16_t p1p2, std::span<const std::uint8_t> data,
-                      bool want_answer);
+                      bool want_answer, std::uint8_t le = 0); // le 0 = up to 256 bytes
         Bytes ReadOutput(Applet a, std::span<const std::uint8_t> length_answer);
         void WriteInput(Applet a, std::span<const std::uint8_t> bytes, std::size_t max);
 
